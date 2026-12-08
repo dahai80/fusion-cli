@@ -22,6 +22,10 @@ pub struct DoctorArgs {
     #[arg(long, default_value_t = false)]
     pub fix: bool,
 
+    /// 跳过 --fix 的交互确认 (自动化/无 TTY 场景; 仍会先备份 config)
+    #[arg(long, default_value_t = false)]
+    pub yes: bool,
+
     /// v0.5.0: 只跑硬件基线并以 JSON 输出 (CI/App 快速路径, 不做服务探测)
     #[arg(long, default_value_t = false)]
     pub json: bool,
@@ -33,7 +37,7 @@ pub async fn run(args: DoctorArgs) -> Result<()> {
         let report = hardware_report();
         crate::utils::output::print_json(&report)?;
         if args.fix {
-            apply_fix(&report)?;
+            apply_fix(&report, args.yes)?;
         }
         return Ok(());
     }
@@ -133,7 +137,7 @@ pub async fn run(args: DoctorArgs) -> Result<()> {
         (hw.recommended_limit_gb / 2).to_string().cyan()
     );
     if args.fix {
-        apply_fix(&hw)?;
+        apply_fix(&hw, args.yes)?;
     }
     println!();
 
@@ -797,7 +801,7 @@ pub fn hardware_report() -> HardwareReport {
 // --fix: 探测快照写入 [hardware]; [mlx].memory-limit-gb 仅在未设置时按推荐填充。
 // 用户已设值不覆盖 (除非超安全上限 → 打印提示让用户手改, CLI 不代做裁剪)。
 // 写盘前备份 config.toml (audit 0901 教训: 升级不丢用户配置)。
-fn apply_fix(report: &HardwareReport) -> Result<()> {
+fn apply_fix(report: &HardwareReport, assume_yes: bool) -> Result<()> {
     let mut config = crate::config::load_config();
     let changes = fix_changes(&config, report);
     if changes.is_empty() {
@@ -808,13 +812,15 @@ fn apply_fix(report: &HardwareReport) -> Result<()> {
     for c in &changes {
         println!("    {}", c);
     }
-    let confirm = dialoguer::Confirm::new()
-        .with_prompt("Apply hardware baseline to config.toml?")
-        .default(false)
-        .interact()?;
-    if !confirm {
-        println!("  {} Cancelled.", "ℹ️".blue());
-        return Ok(());
+    if !assume_yes {
+        let confirm = dialoguer::Confirm::new()
+            .with_prompt("Apply hardware baseline to config.toml?")
+            .default(false)
+            .interact()?;
+        if !confirm {
+            println!("  {} Cancelled.", "ℹ️".blue());
+            return Ok(());
+        }
     }
     backup_config_file()?;
     config.hardware.chip = chip_brand();
@@ -1091,10 +1097,12 @@ mod tests {
             root: None,
             prod: false,
             fix: false,
+            yes: false,
             json: false,
         };
         assert!(!a.prod);
         assert!(!a.fix);
+        assert!(!a.yes);
         assert!(!a.json);
         assert!(a.root.is_none());
     }
