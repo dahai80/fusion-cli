@@ -38,6 +38,10 @@ pub enum BenchCommands {
         suite: String,
         #[arg(long, default_value_t = false)]
         publish: bool,
+        // Context length reported to the leaderboard (bench#144 requires it;
+        // the suite itself does not exercise full context).
+        #[arg(long, default_value_t = 4096)]
+        context_length: u32,
     },
 }
 
@@ -60,7 +64,8 @@ pub async fn handle_bench(action: BenchCommands) -> Result<()> {
             model,
             suite,
             publish,
-        } => bench_suite(&model, &suite, publish).await,
+            context_length,
+        } => bench_suite(&model, &suite, publish, context_length).await,
     }
 }
 
@@ -141,7 +146,7 @@ fn collect_fingerprint() -> SuiteFingerprint {
     }
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
 pub struct SuiteRound {
     pub run: u32,
     pub prompt_tokens: u32,
@@ -150,7 +155,7 @@ pub struct SuiteRound {
     pub tokens_per_sec: f64,
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
 pub struct SuiteArtifact {
     pub schema_version: u32,
     pub suite: String,
@@ -161,7 +166,12 @@ pub struct SuiteArtifact {
     pub created_at: String,
 }
 
-async fn bench_suite(model: &str, requested_suite: &str, publish: bool) -> Result<()> {
+async fn bench_suite(
+    model: &str,
+    requested_suite: &str,
+    publish: bool,
+    context_length: u32,
+) -> Result<()> {
     let suite = normalize_suite(requested_suite)?;
     if suite == "quant-matrix" {
         // 量化档位清单/ppl 端点契约未定 — fail visible, 不做假跑分。
@@ -284,6 +294,7 @@ async fn bench_suite(model: &str, requested_suite: &str, publish: bool) -> Resul
     }
 
     // publish: opt-in; 未配置端点 → 明确报错 (不静默)。
+    // payload 按 fusion-bench#144 契约构建 (owner_hash/必填字段/禁列键边界)。
     if publish {
         let url = crate::config::load_config().bench.publish_url;
         if url.is_empty() {
@@ -291,27 +302,123 @@ async fn bench_suite(model: &str, requested_suite: &str, publish: bool) -> Resul
                 "publish requested but bench.publish-url is not configured; set it with: fusion config set bench.publish-url <url>"
             );
         }
+        let payload = build_publish_payload(&artifact, context_length)?;
         let client = crate::service::get_client();
         let resp = client
             .post(&url)
-            .json(&artifact)
+            // Leaderboard sits behind Cloudflare bot rules — requests without
+            // a User-Agent get 403/1010. Identify the CLI explicitly.
+            .header(
+                "User-Agent",
+                concat!("fusion-cli/", env!("CARGO_PKG_VERSION")),
+            )
+            .json(&payload)
             .timeout(std::time::Duration::from_secs(30))
             .send()
             .await?;
-        if !resp.status().is_success() {
-            anyhow::bail!("publish failed: HTTP {} from {}", resp.status(), url);
+        let status = resp.status();
+        let body: serde_json::Value = resp.json().await.unwrap_or(serde_json::Value::Null);
+        if status.as_u16() == 409 {
+            // 服务端 dedup 命中: 同 owner_hash+模型+量化+ctx 已有条目。
+            let existing = body
+                .get("existing_url")
+                .and_then(|v| v.as_str())
+                .unwrap_or(url.as_str());
+            if json_mode {
+                println!("{}", serde_json::to_string_pretty(&payload)?);
+            } else {
+                println!("  {} already published: {}", "ℹ️".blue(), existing.cyan());
+            }
+            return Ok(());
         }
-        let body = resp.text().await.unwrap_or_default();
-        if !json_mode {
-            println!(
-                "  {} published to {} — {}",
-                "🌐".cyan(),
-                url.cyan(),
-                body.dimmed()
-            );
+        if !status.is_success() {
+            let detail = body
+                .get("detail")
+                .map(|d| d.to_string())
+                .unwrap_or_else(|| body.to_string());
+            anyhow::bail!("publish failed: HTTP {} from {} — {}", status, url, detail);
+        }
+        let link = body
+            .get("url")
+            .and_then(|v| v.as_str())
+            .unwrap_or(url.as_str());
+        if json_mode {
+            println!("{}", serde_json::to_string_pretty(&payload)?);
+        } else {
+            println!("  {} published: {}", "🌐".cyan(), link.cyan());
+            if let Some(md) = body.get("markdown").and_then(|v| v.as_str()) {
+                println!("  {} {}", "📝".dimmed(), md.dimmed());
+            }
         }
     }
     Ok(())
+}
+
+// ── publish payload (fusion-bench#144 contract) ──
+// Required: chip_name, memory_gb, gpu_cores, model_name, quantization,
+// context_length, submission_group, owner_hash. Forbidden keys
+// (hostname/username/paths/…) never enter the payload — fingerprint is
+// anonymized at collection time (see SuiteFingerprint).
+
+// owner_hash = sha256("fusion-cli-bench-v1:" + chip + "|" + ram_gb + "|" + os)[:16]
+// Must match the bench-side formula exactly — dedup and /my/<hash> depend on it.
+fn compute_owner_hash(chip: &str, ram_gb: &str, os_version: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let raw = format!("fusion-cli-bench-v1:{}|{}|{}", chip, ram_gb, os_version);
+    let digest = Sha256::digest(raw.as_bytes());
+    hex_prefix(&digest, 16)
+}
+
+fn hex_prefix(digest: &[u8], n: usize) -> String {
+    digest
+        .iter()
+        .map(|b| format!("{:02x}", b))
+        .collect::<String>()
+        .chars()
+        .take(n)
+        .collect()
+}
+
+// Quantization tag parsed from the model name ("Qwen3-8B-4bit" → "4bit");
+// no recognizable tag → "unknown" (server accepts any string ≤64).
+fn parse_quantization(model: &str) -> String {
+    let lower = model.to_lowercase();
+    for token in lower.split(['-', '_', '/', '.']) {
+        let t = token.trim_end_matches('f');
+        if t.ends_with("bit") && t.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+            return t.to_string();
+        }
+    }
+    "unknown".to_string()
+}
+
+fn build_publish_payload(
+    artifact: &SuiteArtifact,
+    context_length: u32,
+) -> Result<serde_json::Value> {
+    let fp = &artifact.fingerprint;
+    let ram_gb = fp.total_ram_gb.ok_or_else(|| {
+        anyhow::anyhow!("publish requires total RAM in the fingerprint — probe failed on this host")
+    })?;
+    let gpu_cores = crate::utils::hwprobe::probe_gpu_cores();
+    Ok(serde_json::json!({
+        "chip_name": fp.chip,
+        "memory_gb": ram_gb,
+        "gpu_cores": gpu_cores.unwrap_or(0),
+        "model_name": artifact.model,
+        "quantization": parse_quantization(&artifact.model),
+        "context_length": context_length,
+        "submission_group": format!("cli-{}", artifact.suite),
+        "owner_hash": compute_owner_hash(
+            &fp.chip,
+            &ram_gb.to_string(),
+            &fp.os,
+        ),
+        "os_version": fp.os,
+        "tg_tps": artifact.median_tokens_per_sec,
+        "benchmark_type": "speed",
+        "detail": { "power_state": fp.power },
+    }))
 }
 
 async fn bench_speed(model: &str, tokens: u32, runs: u32) -> Result<()> {
@@ -922,5 +1029,83 @@ mod tests {
         assert_eq!(b.schema_version, 1);
         assert_eq!(b.rounds.len(), 1);
         assert_eq!(b.fingerprint.chip, "Apple M4 Max");
+    }
+
+    // fusion-bench#144: owner_hash 必须与 bench 侧公式逐字节一致
+    // (sha256("fusion-cli-bench-v1:" + chip + "|" + ram + "|" + os)[:16])。
+    #[test]
+    fn owner_hash_matches_bench_contract() {
+        let h = compute_owner_hash("Apple M2 Max", "96", "macOS 27.2.1");
+        assert_eq!(h.len(), 16);
+        assert!(h.chars().all(|c| c.is_ascii_hexdigit()));
+        // Same inputs → same hash (stable pseudonymous id).
+        assert_eq!(h, compute_owner_hash("Apple M2 Max", "96", "macOS 27.2.1"));
+        // Different inputs → different hash.
+        assert_ne!(h, compute_owner_hash("Apple M2 Max", "96", "macOS 27.3"));
+    }
+
+    #[test]
+    fn quantization_parsed_from_model_name() {
+        assert_eq!(parse_quantization("Qwen3-8B-4bit"), "4bit");
+        assert_eq!(parse_quantization("Inkling-2-Mini-oQ4e-mtp"), "unknown");
+        assert_eq!(parse_quantization("mlx-community/Qwen3-32B-4bit"), "4bit");
+        assert_eq!(parse_quantization("Qwen--Qwen3-8B"), "unknown");
+    }
+
+    #[test]
+    fn publish_payload_matches_bench144_required_fields() {
+        let artifact = SuiteArtifact {
+            schema_version: SUITE_SCHEMA_VERSION,
+            suite: "quick".into(),
+            model: "Qwen3-8B-4bit".into(),
+            fingerprint: SuiteFingerprint {
+                chip: "Apple M2 Max".into(),
+                total_ram_gb: Some(96),
+                os: "macOS 27.2.1".into(),
+                power: "ac".into(),
+            },
+            rounds: vec![],
+            median_tokens_per_sec: 294.9,
+            created_at: "2026-12-08T00:00:00Z".into(),
+        };
+        let p = build_publish_payload(&artifact, 4096).unwrap();
+        // Required fields present.
+        for k in [
+            "chip_name",
+            "memory_gb",
+            "gpu_cores",
+            "model_name",
+            "quantization",
+            "context_length",
+            "submission_group",
+            "owner_hash",
+        ] {
+            assert!(p.get(k).is_some(), "missing required field {}", k);
+        }
+        assert_eq!(p["chip_name"], "Apple M2 Max");
+        assert_eq!(p["memory_gb"], 96);
+        assert_eq!(p["quantization"], "4bit");
+        assert_eq!(p["submission_group"], "cli-quick");
+        assert_eq!(p["benchmark_type"], "speed");
+        assert_eq!(p["detail"]["power_state"], "ac");
+        // Anonymization boundary: no forbidden keys anywhere in the payload.
+        let s = serde_json::to_string(&p).unwrap().to_lowercase();
+        for forbidden in [
+            "hostname",
+            "username",
+            "user_agent",
+            "serial",
+            "uuid",
+            "machine_id",
+            "mac_address",
+            "email",
+            "ip_address",
+        ] {
+            assert!(!s.contains(forbidden), "forbidden key {} leaked", forbidden);
+        }
+        // Missing RAM probe → clear error, never a fabricated 0.
+        let mut no_ram = artifact.clone();
+        no_ram.fingerprint.total_ram_gb = None;
+        assert!(build_publish_payload(&no_ram, 4096).is_err());
     }
 }

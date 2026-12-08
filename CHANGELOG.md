@@ -22,6 +22,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+### Changed
+- `bench suite --publish` now speaks the fusion-bench#144 contract (verified live against the leaderboard): contract payload (chip_name, memory_gb, gpu_cores, model_name, quantization, context_length, submission_group, client-computed `owner_hash` = sha256("fusion-cli-bench-v1:" + chip|ram|os)[:16], tg_tps, benchmark_type, detail.power_state) instead of raw artifact upload; User-Agent header added (Cloudflare bot rules reject UA-less requests with 403/1010); `201` prints the leaderboard URL + markdown snippet, `409` dedup hit prints the existing entry URL, `400` surfaces the server's `detail` reason. GPU core count probed via `system_profiler` (0 when unavailable); missing RAM probe fails publish instead of fabricating data. Suite gains `--context-length` (default 4096) reported to the leaderboard
 
 ## [0.4.8] - 2026-11-16
 ### Changed

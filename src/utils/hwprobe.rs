@@ -197,6 +197,32 @@ pub fn parse_lsof_pids(output: &str) -> Vec<String> {
 
 // ---- Command runners (macOS; Unsupported elsewhere) ----
 
+// Platform-neutral parser; only the macOS-gated runner consumes it —
+// on Linux the whole chain is cfg-ed out and this is dead code by design.
+#[allow(dead_code)]
+fn parse_gpu_cores(output: &str) -> Option<u32> {
+    output
+        .lines()
+        .find(|l| l.contains("Total Number of Cores"))
+        .and_then(|l| l.rsplit(':').next())
+        .and_then(|v| v.trim().parse::<u32>().ok())
+}
+
+#[cfg(target_os = "macos")]
+pub fn probe_gpu_cores() -> Option<u32> {
+    let out = std::process::Command::new("system_profiler")
+        .args(["SPDisplaysDataType"])
+        .output()
+        .ok()?;
+    let s = String::from_utf8_lossy(&out.stdout);
+    parse_gpu_cores(&s)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn probe_gpu_cores() -> Option<u32> {
+    None
+}
+
 fn run(cmd: &str, args: &[&str]) -> Option<String> {
     let out = Command::new(cmd).args(args).output().ok()?;
     if !out.status.success() {
