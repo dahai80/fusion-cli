@@ -56,6 +56,10 @@ pub struct FusionConfig {
     #[serde(default)]
     pub auth: AuthConfig,
     #[serde(default)]
+    pub hardware: HardwareConfig,
+    #[serde(default)]
+    pub trainer: TrainerConfig,
+    #[serde(default)]
     pub log: LogConfig,
     // #52 限流熔断: Option → 老配置无此段时 None (用代码默认), 有段时覆盖默认。
     #[serde(default)]
@@ -156,6 +160,10 @@ pub struct MlxConfig {
     pub key_rotated_at: String,
     #[serde(default)]
     pub key_previous: String,
+    // v0.5.0: 推理侧内存上限 (GB)。None = 未设置 (mlx 按自身默认); doctor --fix 按 tier 写入。
+    // Option 而非默认值, 避免 --fix 前把默认值当作用户意图写回文件。
+    #[serde(default)]
+    pub memory_limit_gb: Option<u32>,
 }
 
 fn default_mlx_ctx() -> u32 {
@@ -189,6 +197,56 @@ impl Default for MlxConfig {
             failover_urls: Vec::new(),
             key_rotated_at: String::new(),
             key_previous: String::new(),
+            memory_limit_gb: None,
+        }
+    }
+}
+
+// v0.5.0: doctor --fix 写入的硬件探测快照 (推荐 tier 随快照固化, 供 up/box 面板显示)。
+#[derive(Debug, Serialize, Deserialize, Clone, Default)]
+pub struct HardwareConfig {
+    #[serde(default)]
+    pub chip: String,
+    #[serde(default)]
+    pub total_ram_gb: Option<u64>,
+    #[serde(default)]
+    pub recommended_tier: String, // safe | balanced | aggressive
+    #[serde(default)]
+    pub snapshot_at: String, // RFC3339
+}
+
+// v0.5.0: trainer daemon 门面配置 (拉起/退出仍由 supervisor+trainer 承担, CLI 只存意图)。
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct TrainerConfig {
+    #[serde(default)]
+    pub daemon_enabled: bool,
+    #[serde(default)]
+    pub max_lease_gb: Option<u32>,
+    #[serde(default = "default_trainer_require_ac")]
+    pub require_ac_power: bool,
+    #[serde(default = "default_trainer_flywheel_dir")]
+    pub flywheel_dir: String,
+}
+
+fn default_trainer_require_ac() -> bool {
+    true
+}
+
+fn default_trainer_flywheel_dir() -> String {
+    dirs::home_dir()
+        .unwrap_or_default()
+        .join(".fusion/flywheel")
+        .to_string_lossy()
+        .to_string()
+}
+
+impl Default for TrainerConfig {
+    fn default() -> Self {
+        Self {
+            daemon_enabled: false,
+            max_lease_gb: None,
+            require_ac_power: default_trainer_require_ac(),
+            flywheel_dir: default_trainer_flywheel_dir(),
         }
     }
 }
@@ -293,16 +351,28 @@ impl Default for MemoryConfig {
 pub struct BenchConfig {
     #[serde(default = "default_bench_url")]
     pub base_url: String,
+    // v0.5.0: quick | full | quant-matrix
+    #[serde(default = "default_bench_suite")]
+    pub default_suite: String,
+    // 社区榜单提交端点; 空 = 未配置, --publish 明确报错 (不静默失败)。
+    #[serde(default)]
+    pub publish_url: String,
 }
 
 fn default_bench_url() -> String {
     "http://localhost:11467".to_string()
 }
 
+fn default_bench_suite() -> String {
+    "quick".to_string()
+}
+
 impl Default for BenchConfig {
     fn default() -> Self {
         Self {
             base_url: default_bench_url(),
+            default_suite: default_bench_suite(),
+            publish_url: String::new(),
         }
     }
 }
@@ -346,7 +416,7 @@ impl Default for LogConfig {
     }
 }
 
-pub const CURRENT_CONFIG_VERSION: &str = "0.4.2";
+pub const CURRENT_CONFIG_VERSION: &str = "0.5.0";
 
 impl Default for FusionConfig {
     fn default() -> Self {
@@ -363,6 +433,8 @@ impl Default for FusionConfig {
             bench: BenchConfig::default(),
             multinode: MultinodeConfig::default(),
             auth: AuthConfig::default(),
+            hardware: HardwareConfig::default(),
+            trainer: TrainerConfig::default(),
             log: LogConfig::default(),
             backpressure: None,
         }
@@ -577,6 +649,23 @@ fn get_config(key: String) -> Result<()> {
         "mlx.failover-urls" => config.mlx.failover_urls.join(","),
         "mlx.key-rotated-at" => config.mlx.key_rotated_at.clone(),
         "mlx.key-previous" => config.mlx.key_previous.clone(),
+        "mlx.memory-limit-gb" => config
+            .mlx
+            .memory_limit_gb
+            .map(|v| v.to_string())
+            .unwrap_or_else(|| "(unset)".to_string()),
+        "hardware.chip" => config.hardware.chip.clone(),
+        "hardware.recommended-tier" => config.hardware.recommended_tier.clone(),
+        "trainer.daemon-enabled" => config.trainer.daemon_enabled.to_string(),
+        "trainer.max-lease-gb" => config
+            .trainer
+            .max_lease_gb
+            .map(|v| v.to_string())
+            .unwrap_or_else(|| "(unset)".to_string()),
+        "trainer.require-ac-power" => config.trainer.require_ac_power.to_string(),
+        "trainer.flywheel-dir" => config.trainer.flywheel_dir.clone(),
+        "bench.default-suite" => config.bench.default_suite.clone(),
+        "bench.publish-url" => config.bench.publish_url.clone(),
         "modelhub.base-url" => config.modelhub.base_url.clone(),
         "rag.base-url" => config.rag.base_url.clone(),
         "rag.api-key" => config.rag.api_key.clone(),
@@ -639,6 +728,39 @@ async fn set_config(key: String, value: String) -> Result<()> {
         }
         "mlx.key-rotated-at" => config.mlx.key_rotated_at = value.clone(),
         "mlx.key-previous" => config.mlx.key_previous = value.clone(),
+        "mlx.memory-limit-gb" => {
+            config.mlx.memory_limit_gb = Some(
+                value
+                    .parse()
+                    .map_err(|_| anyhow::anyhow!("Invalid integer (GB)"))?,
+            )
+        }
+        "trainer.daemon-enabled" => {
+            config.trainer.daemon_enabled = value
+                .parse()
+                .map_err(|_| anyhow::anyhow!("Invalid boolean (true/false)"))?
+        }
+        "trainer.max-lease-gb" => {
+            config.trainer.max_lease_gb = Some(
+                value
+                    .parse()
+                    .map_err(|_| anyhow::anyhow!("Invalid integer (GB)"))?,
+            )
+        }
+        "trainer.require-ac-power" => {
+            config.trainer.require_ac_power = value
+                .parse()
+                .map_err(|_| anyhow::anyhow!("Invalid boolean (true/false)"))?
+        }
+        "trainer.flywheel-dir" => config.trainer.flywheel_dir = value.clone(),
+        "bench.default-suite" => {
+            let v = value.to_ascii_lowercase();
+            if !matches!(v.as_str(), "quick" | "full" | "quant-matrix") {
+                anyhow::bail!("Invalid suite '{}': use quick | full | quant-matrix", value);
+            }
+            config.bench.default_suite = v;
+        }
+        "bench.publish-url" => config.bench.publish_url = value.clone(),
         "modelhub.base-url" => config.modelhub.base_url = value.clone(),
         "rag.base-url" => config.rag.base_url = value.clone(),
         "rag.api-key" => config.rag.api_key = value.clone(),
@@ -1065,5 +1187,66 @@ encrypt_secrets = true
 "#;
         let cfg: FusionConfig = toml::from_str(toml).expect("encrypt_secrets must parse");
         assert!(cfg.auth.encrypt_secrets);
+    }
+
+    // v0.5.0: 新段 (hardware/trainer) + mlx/bench 扩展键缺省可解析。
+    #[test]
+    fn test_v050_new_sections_default() {
+        let cfg = FusionConfig::default();
+        assert!(cfg.hardware.chip.is_empty());
+        assert!(cfg.hardware.total_ram_gb.is_none());
+        assert!(!cfg.trainer.daemon_enabled);
+        assert!(cfg.trainer.require_ac_power);
+        assert!(cfg.mlx.memory_limit_gb.is_none());
+        assert_eq!(cfg.bench.default_suite, "quick");
+        assert!(cfg.bench.publish_url.is_empty());
+    }
+
+    // v0.5.0 迁移: 0.4.2 旧配置 (无新段) 解析 + migrate 后零丢失, 新键补默认。
+    #[test]
+    fn test_v042_config_migrates_lossless() {
+        let toml = r#"
+config_version = "0.4.2"
+[mlx]
+base_url = "http://10.0.0.5:11432"
+api_key = "keepme"
+[bench]
+base_url = "http://localhost:11467"
+"#;
+        let cfg = parse_config(toml).expect("0.4.2 config must parse");
+        assert_eq!(cfg.config_version, CURRENT_CONFIG_VERSION);
+        assert_eq!(cfg.mlx.api_key, "keepme");
+        assert_eq!(cfg.mlx.memory_limit_gb, None);
+        assert!(!cfg.trainer.daemon_enabled);
+        assert_eq!(cfg.bench.default_suite, "quick");
+    }
+
+    // v0.5.0 新键往返: set 后结构体值正确 (save/load 磁盘路径由 cli 测试覆盖, 此处纯解析)。
+    #[test]
+    fn test_v050_new_sections_parse_explicit() {
+        let toml = r#"
+[hardware]
+chip = "Apple M4 Max"
+total_ram_gb = 128
+recommended_tier = "aggressive"
+[trainer]
+daemon_enabled = true
+max_lease_gb = 48
+require_ac_power = false
+[mlx]
+memory_limit_gb = 72
+[bench]
+default_suite = "quant-matrix"
+publish_url = "https://example.org/api/v1/submit"
+"#;
+        let cfg: FusionConfig = toml::from_str(toml).expect("v0.5.0 sections must parse");
+        assert_eq!(cfg.hardware.chip, "Apple M4 Max");
+        assert_eq!(cfg.hardware.total_ram_gb, Some(128));
+        assert!(cfg.trainer.daemon_enabled);
+        assert_eq!(cfg.trainer.max_lease_gb, Some(48));
+        assert!(!cfg.trainer.require_ac_power);
+        assert_eq!(cfg.mlx.memory_limit_gb, Some(72));
+        assert_eq!(cfg.bench.default_suite, "quant-matrix");
+        assert_eq!(cfg.bench.publish_url, "https://example.org/api/v1/submit");
     }
 }

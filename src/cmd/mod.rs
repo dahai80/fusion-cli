@@ -18,4 +18,5 @@ pub mod model;
 pub mod net;
 pub mod rag;
 pub mod service;
+pub mod up;
 pub mod version;

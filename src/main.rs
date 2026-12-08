@@ -57,6 +57,13 @@ enum Commands {
         #[command(flatten)]
         args: cmd::doctor::DoctorArgs,
     },
+    /// 一键拉起全栈 (预检 + supervisor 编排, v0.5.0)
+    Up {
+        #[command(flatten)]
+        args: cmd::up::UpArgs,
+    },
+    /// 一键停止全栈 (转发 supervisor down)
+    Down,
     /// 初始化 Fusion 环境
     Init,
     /// 生成 Shell 补全脚本
@@ -293,6 +300,8 @@ fn audit_label(cmd: &Option<Commands>) -> String {
         None => "help".to_string(),
         Some(Commands::Version) => "version".to_string(),
         Some(Commands::Doctor { .. }) => "doctor".to_string(),
+    Some(Commands::Up { .. }) => "up".to_string(),
+    Some(Commands::Down) => "down".to_string(),
         Some(Commands::Init) => "init".to_string(),
         Some(Commands::Completions { .. }) => "completions".to_string(),
         Some(Commands::Config { .. }) => "config".to_string(),
@@ -397,6 +406,12 @@ async fn dispatch(cli: Cli) -> anyhow::Result<()> {
         }
         Some(Commands::Net { action }) => {
             cmd::net::handle_net(action).await?;
+        }
+        Some(Commands::Up { args }) => {
+            cmd::up::run(args).await?;
+        }
+        Some(Commands::Down) => {
+            cmd::up::run_down().await?;
         }
         Some(Commands::Memory { action }) => {
             cmd::memory::handle_memory(action).await?;
