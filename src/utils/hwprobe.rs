@@ -97,6 +97,9 @@ pub fn check_wired_limit(wired_limit_mb: u64, total_ram_gb: u64) -> ProbeKind {
 
 // ---- Pure parsers (fixture-driven tests below) ----
 
+// Platform-neutral parser; only the macOS-gated runner consumes it —
+// on Linux the whole chain is cfg-ed out and this is dead code by design.
+#[allow(dead_code)]
 pub fn parse_sysctl_brand(output: &str) -> Option<String> {
     let line = output.lines().next()?.trim();
     if line.is_empty() {
@@ -106,11 +109,17 @@ pub fn parse_sysctl_brand(output: &str) -> Option<String> {
     }
 }
 
+// Platform-neutral parser; only the macOS-gated runner consumes it —
+// on Linux the whole chain is cfg-ed out and this is dead code by design.
+#[allow(dead_code)]
 pub fn parse_sysctl_u32(output: &str) -> Option<u32> {
     output.trim().parse().ok()
 }
 
 // `memory_pressure` trailing line: "System-wide memory free percentage: 55%".
+// Platform-neutral parser; only the macOS-gated runner consumes it —
+// on Linux the whole chain is cfg-ed out and this is dead code by design.
+#[allow(dead_code)]
 pub fn parse_free_memory_pct(output: &str) -> Option<u8> {
     for line in output.lines() {
         if let Some(idx) = line.find("free percentage:") {
@@ -137,6 +146,9 @@ pub fn parse_df_avail_gb(output: &str) -> Option<u64> {
 }
 
 // `pmset -g batt`: "Now drawing from 'AC Power'" vs "'Battery Power'".
+// Platform-neutral parser; only the macOS-gated runner consumes it —
+// on Linux the whole chain is cfg-ed out and this is dead code by design.
+#[allow(dead_code)]
 pub fn parse_pmset_batt(output: &str) -> Option<PowerState> {
     let on_battery = output.contains("Battery Power");
     let ac = output.contains("AC Power");
@@ -150,6 +162,9 @@ pub fn parse_pmset_batt(output: &str) -> Option<PowerState> {
 }
 
 // `pmset -g therm`: any "<X>_Limit = N" line below 100 means throttling.
+// Platform-neutral parser; only the macOS-gated runner consumes it —
+// on Linux the whole chain is cfg-ed out and this is dead code by design.
+#[allow(dead_code)]
 pub fn parse_thermal_throttled(output: &str) -> Option<bool> {
     let mut seen = false;
     for line in output.lines() {
