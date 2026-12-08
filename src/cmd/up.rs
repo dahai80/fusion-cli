@@ -11,11 +11,11 @@ use crate::service::sv as sv_svc;
 
 #[derive(Debug, Clone, ClapArgs)]
 pub struct UpArgs {
-    /// 同时拉起 trainer 闲时守护进程 (需要 supervisor 单服务 start 能力, 见 fusion-supervisor issue)
+    /// 同时拉起 trainer 闲时守护进程 (supervisor 单服务 up_one, 默认要求 AC 供电)
     #[arg(long, default_value_t = false)]
     pub with_trainer: bool,
 
-    /// 仅拉起 fusion-mlx, 跳过 gateway (需要 supervisor 单服务 start 能力)
+    /// 仅拉起 fusion-mlx (slim 模式, 其余服务不启动)
     #[arg(long, default_value_t = false)]
     pub slim: bool,
 
@@ -72,17 +72,22 @@ struct UpPanel {
 }
 
 pub async fn run(args: UpArgs) -> Result<()> {
-    // D1/granularity: supervisor 只有全量 up/down, 无单服务 start (上游缺口)。
-    // 不静默忽略标志 — fail visible。
+    // Per-service start landed upstream (fusion-supervisor#195): RPC `up` with a
+    // `service` param → up_one, probe-first + idempotent. Flag mapping per that
+    // contract: --slim → `up fusion-mlx`; --with-trainer → fleet + trainer-bridge.
     if args.with_trainer {
-        bail!(
-            "--with-trainer requires per-service start in fusion-supervisor (upstream issue filed); use `fusion net up` for now"
-        );
-    }
-    if args.slim {
-        bail!(
-            "--slim requires per-service start in fusion-supervisor (upstream issue filed); use `fusion net up` for now"
-        );
+        let config = crate::config::load_config();
+        if config.trainer.require_ac_power {
+            let on_battery = crate::utils::hwprobe::probe_power()
+                .map(|p| p.on_battery)
+                .unwrap_or(false);
+            if on_battery {
+                bail!(
+                    "--with-trainer: trainer requires AC power (trainer.require-ac-power=true); \
+                     plug in or set trainer.require-ac-power=false"
+                );
+            }
+        }
     }
 
     println!();
@@ -120,8 +125,25 @@ pub async fn run(args: UpArgs) -> Result<()> {
     }
 
     // 3. 有序拉起 (顺序由 supervisor 的服务依赖配置保证: mlx → gateway → ...)。
-    sv_svc::up()?;
-    println!("  {} all managed services up", "✅".green());
+    if args.slim {
+        // slim: 只拉推理核 (fusion-supervisor#195 mapping), 其余服务不启动。
+        sv_svc::up_service("fusion-mlx")?;
+        println!(
+            "  {} fusion-mlx up (slim mode — no other services)",
+            "✅".green()
+        );
+    } else {
+        sv_svc::up()?;
+        println!("  {} all managed services up", "✅".green());
+        if args.with_trainer {
+            // trainer-bridge 是 supervisor registry 的 T1 服务 (#195)。
+            sv_svc::up_service("fusion-trainer-bridge")?;
+            println!(
+                "  {} fusion-trainer-bridge up (idle flywheel)",
+                "✅".green()
+            );
+        }
+    }
 
     // 4. 状态面板。
     let status = sv_svc::status().unwrap_or(serde_json::Value::Array(vec![]));

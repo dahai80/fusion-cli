@@ -155,6 +155,12 @@ pub fn up() -> Result<serde_json::Value, SvError> {
     call("up", serde_json::json!(Value::Null))
 }
 
+// Single-service start (supervisor RPC `up` with a `service` param → up_one;
+// probe-first, idempotent on already-Healthy services — fusion-supervisor#195).
+pub fn up_service(service: &str) -> Result<serde_json::Value, SvError> {
+    call("up", serde_json::json!({ "service": service }))
+}
+
 pub fn down() -> Result<serde_json::Value, SvError> {
     call("down", serde_json::json!(Value::Null))
 }
