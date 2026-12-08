@@ -29,7 +29,7 @@ source_of_truth:
   <img src="https://img.shields.io/badge/macOS-Apple%20Silicon-brightgreen" alt="macOS">
   <img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="License">
   <img src="https://img.shields.io/badge/Backend-fusion--mlx--only-important" alt="fusion-mlx">
-  <img src="https://img.shields.io/badge/version-0.4.9-blue" alt="Version">
+  <img src="https://img.shields.io/badge/version-0.5.0-blue" alt="Version">
 </p>
 
 ---
@@ -103,7 +103,11 @@ fusion doctor
 ### Basic Usage
 
 ```bash
-# Check the environment
+# Bring up the full stack (pre-flight + supervisor orchestration)
+fusion up            # add -d to return immediately (daemon mode); Ctrl-C tears down
+fusion down
+
+# Check the environment (hardware baseline included; --fix writes safe defaults)
 fusion doctor
 
 # List available models
@@ -240,6 +244,7 @@ Interactive terminal dashboard with real-time monitoring:
 | `ctx --model=<name> --max-ctx=8192 [--step=256]` | Context length stress test (real inference) |
 | `auto --model=<name>` | Auto-parameter optimization (real benchmarks) |
 | `report --model=<name> --output=report.md` | Export benchmark report with real data |
+| `suite <model> [--suite=quick\|full\|quant-matrix] [--publish]` | Suite run: warmup + 3 measured rounds (median), JSON artifact at `~/.fusion/bench/`, opt-in community publish |
 
 ### Service Control (`fusion service`)
 

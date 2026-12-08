@@ -32,7 +32,10 @@ pub enum PreflightAction {
     BlockedForeign(String),
 }
 
-pub fn preflight_verdict(holder_kind: crate::utils::hwprobe::ProbeKind, service_healthy: bool) -> PreflightAction {
+pub fn preflight_verdict(
+    holder_kind: crate::utils::hwprobe::ProbeKind,
+    service_healthy: bool,
+) -> PreflightAction {
     use crate::utils::hwprobe::ProbeKind;
     match holder_kind {
         ProbeKind::Ok => PreflightAction::Proceed,
@@ -72,10 +75,14 @@ pub async fn run(args: UpArgs) -> Result<()> {
     // D1/granularity: supervisor 只有全量 up/down, 无单服务 start (上游缺口)。
     // 不静默忽略标志 — fail visible。
     if args.with_trainer {
-        bail!("--with-trainer requires per-service start in fusion-supervisor (upstream issue filed); use `fusion net up` for now");
+        bail!(
+            "--with-trainer requires per-service start in fusion-supervisor (upstream issue filed); use `fusion net up` for now"
+        );
     }
     if args.slim {
-        bail!("--slim requires per-service start in fusion-supervisor (upstream issue filed); use `fusion net up` for now");
+        bail!(
+            "--slim requires per-service start in fusion-supervisor (upstream issue filed); use `fusion net up` for now"
+        );
     }
 
     println!();
@@ -94,7 +101,9 @@ pub async fn run(args: UpArgs) -> Result<()> {
                 ping_err = None;
                 break;
             }
-            Ok(false) => bail!("supervisor daemon not responding; start it with `fusion-sv daemon`"),
+            Ok(false) => {
+                bail!("supervisor daemon not responding; start it with `fusion-sv daemon`")
+            }
             Err(e) => {
                 if sv_svc::is_daemon_down(&e) {
                     bail!("supervisor daemon not running; start it with `fusion-sv daemon`");
@@ -105,7 +114,9 @@ pub async fn run(args: UpArgs) -> Result<()> {
         }
     }
     if let Some(e) = ping_err {
-        return Err(anyhow::anyhow!(e).context("supervisor daemon unresponsive (2 attempts); start it with `fusion-sv daemon`"));
+        return Err(anyhow::anyhow!(e).context(
+            "supervisor daemon unresponsive (2 attempts); start it with `fusion-sv daemon`",
+        ));
     }
 
     // 3. 有序拉起 (顺序由 supervisor 的服务依赖配置保证: mlx → gateway → ...)。
@@ -159,15 +170,24 @@ pub async fn run(args: UpArgs) -> Result<()> {
     // 5. 前台模式: Ctrl-C 触发逆序退出 (trainer→gateway→mlx 由 supervisor 执行)。
     if !args.daemon {
         println!();
-        println!("  {} foreground mode — press Ctrl-C to bring everything down", "ℹ️".blue());
+        println!(
+            "  {} foreground mode — press Ctrl-C to bring everything down",
+            "ℹ️".blue()
+        );
         tokio::signal::ctrl_c().await?;
         println!();
-        println!("{}", "⬇️  Shutting down (reverse order via supervisor)".bold());
+        println!(
+            "{}",
+            "⬇️  Shutting down (reverse order via supervisor)".bold()
+        );
         sv_svc::down()?;
         println!("  {} all managed services down", "✅".green());
     } else {
         println!();
-        println!("  {} daemon mode — services keep running (stop with `fusion down`)", "ℹ️".blue());
+        println!(
+            "  {} daemon mode — services keep running (stop with `fusion down`)",
+            "ℹ️".blue()
+        );
     }
     println!();
     Ok(())
@@ -177,10 +197,18 @@ pub async fn run(args: UpArgs) -> Result<()> {
 // 端口被占但服务健康 → 视为已在运行 (sv up 幂等); 被外部进程占用 → 阻断。
 async fn preflight() -> Result<crate::config::FusionConfig> {
     let path = crate::config::get_config_path();
-    let content = std::fs::read_to_string(&path)
-        .map_err(|_| anyhow::anyhow!("config.toml not readable at {} — run `fusion init`", path.display()))?;
-    let config = crate::config::parse_config(&content)
-        .map_err(|e| anyhow::anyhow!("config.toml invalid: {} (a backup was NOT written; fix the file first)", e))?;
+    let content = std::fs::read_to_string(&path).map_err(|_| {
+        anyhow::anyhow!(
+            "config.toml not readable at {} — run `fusion init`",
+            path.display()
+        )
+    })?;
+    let config = crate::config::parse_config(&content).map_err(|e| {
+        anyhow::anyhow!(
+            "config.toml invalid: {} (a backup was NOT written; fix the file first)",
+            e
+        )
+    })?;
     println!("  {} config valid ({})", "✅".green(), path.display());
 
     let (mlx_port, gw_port) = (11434u16, 11432u16);
@@ -194,7 +222,12 @@ async fn preflight() -> Result<crate::config::FusionConfig> {
                 println!("  {} {} port {} free", "✅".green(), name, port)
             }
             PreflightAction::AlreadyRunning => {
-                println!("  {} {} already running on port {}", "ℹ️".blue(), name, port)
+                println!(
+                    "  {} {} already running on port {}",
+                    "ℹ️".blue(),
+                    name,
+                    port
+                )
             }
             PreflightAction::BlockedForeign(reason) => {
                 println!("  {} {}: {}", "❌".red(), name, holder.detail);
@@ -245,7 +278,10 @@ mod tests {
     fn preflight_verdict_matrix() {
         use crate::utils::hwprobe::ProbeKind::{Fail, Ok};
         assert_eq!(preflight_verdict(Ok, false), PreflightAction::Proceed);
-        assert_eq!(preflight_verdict(Fail, true), PreflightAction::AlreadyRunning);
+        assert_eq!(
+            preflight_verdict(Fail, true),
+            PreflightAction::AlreadyRunning
+        );
         match preflight_verdict(Fail, false) {
             PreflightAction::BlockedForeign(r) => assert!(r.contains("foreign")),
             other => panic!("expected BlockedForeign, got {:?}", other),

@@ -23,7 +23,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ```bash
 cargo build --release          # Binary: target/release/fusion
 cargo run -- <subcommand>      # Run in dev mode
-cargo test                     # 162 tests + 3 ignored, all in #[cfg(test)] blocks (no tests/ dir)
+cargo test                     # 183 tests + 3 ignored, all in #[cfg(test)] blocks (no tests/ dir)
                                # Regenerate the count above: cargo test 2>&1 | grep "test result"
 cargo check --all-targets      # Type-check incl. tests/benches
 cargo fmt --all -- --check     # Format check (CI enforces)
@@ -70,6 +70,9 @@ Bench: `bench` (speed/mem/ctx/auto via MLX API), `eval` (fusion-bench HTTP servi
 Ecosystem: `service`, `doc`, `desk`, `guard` (fusion-guard UDS JSON-RPC, read-only), `net` (fusion-supervisor UDS: up/down/status/restart/ping), `memory` (fusion-memory fm-server :11435), `install`/`list` (catalog module install: gateway /v1/catalog with bundled-snapshot fallback, git clone with https-to-ssh fallback, `--with-deps` language bootstrap)
 `agent` — AI agent with read-only tool calling (prompt, model, permission tier sandbox/ask/auto)
 `install.sh` (repo root) — standalone installer: release tarball from GitHub Releases to a durable path (`~/.fusion/bin` default); `fusion version`/`doctor` self-check flags ephemeral installs (DMG/app-bundle/temp paths) via `utils/install.rs` InstallKind classifier
+`up`/`down` — one-shot stack bring-up: pre-flight (config/ports/memory budget) → supervisor UDS `up` → status panel; `-d` daemon mode, foreground waits Ctrl-C then tears down; `--slim`/`--with-trainer` fail visibly pending fusion-supervisor#195. Facade only — supervisor owns orchestration
+`doctor --fix` / `--json` — v0.5.0: `--fix` writes `[hardware]` snapshot + recommended `mlx.memory-limit-gb` (backs up config first); `--json` hardware-only structured fast path. Hardware checks live in `utils/hwprobe.rs` (pure parsers, non-mac → Unsupported)
+`bench suite <model>` — suite runner (quick/full over `generate_tokens`, warmup+median, JSON artifact `~/.fusion/bench/`, `--publish` opt-in via `bench.publish-url`); `quant-matrix` gated on fusion-mlx#1914 contract
 
 Global args: `--offline`, `--verbose`, `--mlx-ctx`, `--mlx-cache`, `--no-gpu`, `--format` (json output must be pure JSON — no banner/log leaks to stdout; see `utils/output.rs`)
 

@@ -29,7 +29,7 @@ source_of_truth:
   <img src="https://img.shields.io/badge/macOS-Apple%20Silicon-brightgreen" alt="macOS">
   <img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="License">
   <img src="https://img.shields.io/badge/Backend-fusion--mlx--only-important" alt="fusion-mlx">
-  <img src="https://img.shields.io/badge/version-0.4.9-blue" alt="Version">
+  <img src="https://img.shields.io/badge/version-0.5.0-blue" alt="Version">
 </p>
 
 ---
@@ -102,7 +102,11 @@ fusion doctor
 ### 基本用法
 
 ```bash
-# 环境检查
+# 一键拉起全栈（预检 + supervisor 编排）
+fusion up            # -d 后台模式立即返回；前台 Ctrl-C 逆序退出
+fusion down
+
+# 环境检查（含硬件基线；--fix 写入安全默认值）
 fusion doctor
 
 # 列出可用模型
@@ -239,6 +243,7 @@ fusion completions zsh
 | `ctx --model=<name> --max-ctx=8192 [--step=256]` | 上下文长度压力测试（真实推理） |
 | `auto --model=<name>` | 自动参数优化（真实基准测试） |
 | `report --model=<name> --output=report.md` | 导出真实数据基准报告 |
+| `suite <model> [--suite=quick\|full\|quant-matrix] [--publish]` | 套件跑分：预热 + 3 轮实测（取中位数），JSON 产物落 `~/.fusion/bench/`，可选社区提交 |
 
 ### 服务控制（`fusion service`）
 

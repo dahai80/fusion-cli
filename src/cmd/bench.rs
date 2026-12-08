@@ -113,7 +113,10 @@ fn collect_fingerprint() -> SuiteFingerprint {
     let chip = {
         let c = hw::probe_chip();
         if c.kind == crate::utils::hwprobe::ProbeKind::Ok {
-            c.detail.rsplit_once(" (").map(|(b, _)| b.to_string()).unwrap_or(c.detail)
+            c.detail
+                .rsplit_once(" (")
+                .map(|(b, _)| b.to_string())
+                .unwrap_or(c.detail)
         } else {
             format!("{}/{}", std::env::consts::OS, std::env::consts::ARCH)
         }
@@ -194,7 +197,10 @@ async fn bench_suite(model: &str, requested_suite: &str, publish: bool) -> Resul
         println!(
             "  fingerprint: {} / {} / {} / {}",
             fp.chip.cyan(),
-            fp.total_ram_gb.map(|g| format!("{} GB", g)).unwrap_or_else(|| "?".into()).cyan(),
+            fp.total_ram_gb
+                .map(|g| format!("{} GB", g))
+                .unwrap_or_else(|| "?".into())
+                .cyan(),
             fp.os.cyan(),
             fp.power.cyan()
         );
@@ -258,9 +264,7 @@ async fn bench_suite(model: &str, requested_suite: &str, publish: bool) -> Resul
     };
 
     // 产物落盘 ~/.fusion/bench/<ts>.json。
-    let dir = dirs::home_dir()
-        .unwrap_or_default()
-        .join(".fusion/bench");
+    let dir = dirs::home_dir().unwrap_or_default().join(".fusion/bench");
     std::fs::create_dir_all(&dir)?;
     let ts = chrono::Utc::now().format("%Y%m%dT%H%M%SZ");
     let path = dir.join(format!("{}.json", ts));
@@ -299,7 +303,12 @@ async fn bench_suite(model: &str, requested_suite: &str, publish: bool) -> Resul
         }
         let body = resp.text().await.unwrap_or_default();
         if !json_mode {
-            println!("  {} published to {} — {}", "🌐".cyan(), url.cyan(), body.dimmed());
+            println!(
+                "  {} published to {} — {}",
+                "🌐".cyan(),
+                url.cyan(),
+                body.dimmed()
+            );
         }
     }
     Ok(())
