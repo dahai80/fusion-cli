@@ -157,12 +157,12 @@ pub async fn run(args: UpArgs) -> Result<()> {
         "services".cyan(),
         managed.to_string().cyan()
     );
-    if hw.total_ram_gb.is_some() {
+    if let Some(ram_gb) = hw.total_ram_gb {
         println!(
             "  {}  tier {} ({} GB total)",
             "hardware".cyan(),
             hw.tier.label().cyan(),
-            hw.total_ram_gb.unwrap().to_string().cyan()
+            ram_gb.to_string().cyan()
         );
     }
     println!("{}", "─".repeat(60).dimmed());
@@ -241,9 +241,8 @@ async fn preflight() -> Result<crate::config::FusionConfig> {
         println!("  {} {}", "⚠️".yellow(), warn);
     }
     println!(
-        "  {} pre-flight done ({} ms budget honored by skipping deep service checks)",
-        "✅".green(),
-        "≤200"
+        "  {} pre-flight done (≤200 ms budget honored by skipping deep service checks)",
+        "✅".green()
     );
     Ok(config)
 }

@@ -127,7 +127,7 @@ pub fn parse_df_avail_gb(output: &str) -> Option<u64> {
     output
         .lines()
         .filter(|l| !l.starts_with("Filesystem"))
-        .last()
+        .next_back()
         .and_then(|line| {
             line.split_whitespace()
                 .nth(3) // avail column, KB blocks
