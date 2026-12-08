@@ -31,6 +31,14 @@ pub enum BenchCommands {
         #[arg(short, long, default_value = "bench_report.md")]
         output: String,
     },
+    /// 套件跑分 (v0.5.0): quick | full | quant-matrix, 产物 JSON 落盘, 可选 --publish
+    Suite {
+        model: String,
+        #[arg(long, default_value = "")]
+        suite: String,
+        #[arg(long, default_value_t = false)]
+        publish: bool,
+    },
 }
 
 pub async fn handle_bench(action: BenchCommands) -> Result<()> {
@@ -48,7 +56,262 @@ pub async fn handle_bench(action: BenchCommands) -> Result<()> {
         } => bench_ctx(&model, max_ctx, step).await,
         BenchCommands::Auto { model } => bench_auto(&model).await,
         BenchCommands::Report { model, output } => bench_report(&model, &output).await,
+        BenchCommands::Suite {
+            model,
+            suite,
+            publish,
+        } => bench_suite(&model, &suite, publish).await,
     }
+}
+
+// ── v0.5.0 plan P3: suite 跑分 (quick | full | quant-matrix) ──
+// 编排层: 复用 mlx::generate_tokens 原语; 产物 JSON 固定 schema;
+// publish 走 config.bench.publish_url (契约见 fusion-bench#144)。
+
+pub const SUITE_SCHEMA_VERSION: u32 = 1;
+const SUITES: [&str; 3] = ["quick", "full", "quant-matrix"];
+
+fn normalize_suite(requested: &str) -> Result<String> {
+    let s = if requested.is_empty() {
+        crate::config::load_config().bench.default_suite
+    } else {
+        requested.to_ascii_lowercase()
+    };
+    if !SUITES.contains(&s.as_str()) {
+        anyhow::bail!(
+            "unknown suite '{}': use quick | full | quant-matrix (default from bench.default-suite)",
+            requested
+        );
+    }
+    Ok(s)
+}
+
+fn median_f64(mut values: Vec<f64>) -> f64 {
+    if values.is_empty() {
+        return 0.0;
+    }
+    values.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let mid = values.len() / 2;
+    if values.len().is_multiple_of(2) {
+        (values[mid - 1] + values[mid]) / 2.0
+    } else {
+        values[mid]
+    }
+}
+
+// 匿名化指纹: 只含硬件/OS/电源, 不含 hostname/用户名/路径 (publish 边界)。
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
+pub struct SuiteFingerprint {
+    pub chip: String,
+    pub total_ram_gb: Option<u64>,
+    pub os: String,
+    pub power: String, // ac | battery | unknown
+}
+
+fn collect_fingerprint() -> SuiteFingerprint {
+    use crate::utils::hwprobe as hw;
+    let chip = {
+        let c = hw::probe_chip();
+        if c.kind == crate::utils::hwprobe::ProbeKind::Ok {
+            c.detail
+                .rsplit_once(" (")
+                .map(|(b, _)| b.to_string())
+                .unwrap_or(c.detail)
+        } else {
+            format!("{}/{}", std::env::consts::OS, std::env::consts::ARCH)
+        }
+    };
+    let power = match hw::probe_power() {
+        Some(p) if p.on_battery => "battery",
+        Some(_) => "ac",
+        None => "unknown",
+    };
+    SuiteFingerprint {
+        chip,
+        total_ram_gb: hw::probe_total_ram_gb(),
+        os: format!(
+            "macOS {}",
+            std::process::Command::new("sw_vers")
+                .args(["-productVersion"])
+                .output()
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                .unwrap_or_default()
+        ),
+        power: power.to_string(),
+    }
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct SuiteRound {
+    pub run: u32,
+    pub prompt_tokens: u32,
+    pub completion_tokens: u32,
+    pub elapsed_secs: f64,
+    pub tokens_per_sec: f64,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct SuiteArtifact {
+    pub schema_version: u32,
+    pub suite: String,
+    pub model: String,
+    pub fingerprint: SuiteFingerprint,
+    pub rounds: Vec<SuiteRound>,
+    pub median_tokens_per_sec: f64,
+    pub created_at: String,
+}
+
+async fn bench_suite(model: &str, requested_suite: &str, publish: bool) -> Result<()> {
+    let suite = normalize_suite(requested_suite)?;
+    if suite == "quant-matrix" {
+        // 量化档位清单/ppl 端点契约未定 — fail visible, 不做假跑分。
+        anyhow::bail!(
+            "quant-matrix requires the quant-level listing + ppl endpoint contract (fusion-mlx#1914); re-run after that lands"
+        );
+    }
+    let alive = crate::service::mlx::health_check().await?;
+    if !alive {
+        anyhow::bail!("fusion-mlx is not running — start it with: fusion up");
+    }
+    let json_mode = crate::utils::output::is_json_mode();
+
+    // 电池/降频预警 (数据可能偏低), 交互模式询问是否继续; JSON (CI) 只告警。
+    let fp = collect_fingerprint();
+    if fp.power == "battery" && !json_mode {
+        let go = dialoguer::Confirm::new()
+            .with_prompt("On battery power — scores may read low. Continue?")
+            .default(false)
+            .interact()?;
+        if !go {
+            println!("  {} Cancelled.", "ℹ️".blue());
+            return Ok(());
+        }
+    } else if fp.power == "battery" {
+        eprintln!("warning: on battery power — scores may read low");
+    }
+
+    let (tokens, rounds_n) = if suite == "full" { (512, 3) } else { (256, 3) };
+    if !json_mode {
+        println!();
+        println!("{}", "🏁 Benchmark Suite".bold());
+        println!(
+            "  fingerprint: {} / {} / {} / {}",
+            fp.chip.cyan(),
+            fp.total_ram_gb
+                .map(|g| format!("{} GB", g))
+                .unwrap_or_else(|| "?".into())
+                .cyan(),
+            fp.os.cyan(),
+            fp.power.cyan()
+        );
+        println!(
+            "  suite: {} · model: {} · warmup ×1 → measured ×{} (median)",
+            suite.cyan(),
+            model.cyan(),
+            rounds_n.to_string().cyan()
+        );
+        println!();
+    }
+
+    // Warmup (不计成绩)。
+    if let Err(e) = crate::service::mlx::generate_tokens(model, 128).await {
+        info!(error = %e, "warmup failed (continuing)");
+    }
+
+    let mut rounds: Vec<SuiteRound> = Vec::new();
+    for run in 1..=rounds_n {
+        if run > 1 {
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        }
+        match crate::service::mlx::generate_tokens(model, tokens).await {
+            Ok(r) => {
+                if !json_mode {
+                    println!(
+                        "  {} round {}/{}: {:.1} tok/s ({} tokens in {:.2}s)",
+                        "▶".blue(),
+                        run.to_string().cyan(),
+                        rounds_n,
+                        r.tokens_per_sec,
+                        r.completion_tokens.to_string().cyan(),
+                        r.elapsed_secs
+                    );
+                }
+                rounds.push(SuiteRound {
+                    run,
+                    prompt_tokens: r.prompt_tokens,
+                    completion_tokens: r.completion_tokens,
+                    elapsed_secs: r.elapsed_secs,
+                    tokens_per_sec: r.tokens_per_sec,
+                });
+            }
+            Err(e) => {
+                info!(error = %e, run = run, "suite round failed");
+            }
+        }
+    }
+    if rounds.is_empty() {
+        anyhow::bail!("all suite rounds failed — is fusion-mlx healthy?");
+    }
+    let median = median_f64(rounds.iter().map(|r| r.tokens_per_sec).collect());
+    let artifact = SuiteArtifact {
+        schema_version: SUITE_SCHEMA_VERSION,
+        suite: suite.clone(),
+        model: model.to_string(),
+        fingerprint: fp,
+        median_tokens_per_sec: median,
+        rounds,
+        created_at: chrono::Utc::now().to_rfc3339(),
+    };
+
+    // 产物落盘 ~/.fusion/bench/<ts>.json。
+    let dir = dirs::home_dir().unwrap_or_default().join(".fusion/bench");
+    std::fs::create_dir_all(&dir)?;
+    let ts = chrono::Utc::now().format("%Y%m%dT%H%M%SZ");
+    let path = dir.join(format!("{}.json", ts));
+    std::fs::write(&path, serde_json::to_string_pretty(&artifact)?)?;
+    info!(path = %path.display(), median = median, "suite artifact written");
+
+    if json_mode {
+        println!("{}", serde_json::to_string_pretty(&artifact)?);
+    } else {
+        println!();
+        println!(
+            "  {} median {:.1} tok/s",
+            "✅".green(),
+            artifact.median_tokens_per_sec
+        );
+        println!("  {} saved: {}", "💾".cyan(), path.display());
+    }
+
+    // publish: opt-in; 未配置端点 → 明确报错 (不静默)。
+    if publish {
+        let url = crate::config::load_config().bench.publish_url;
+        if url.is_empty() {
+            anyhow::bail!(
+                "publish requested but bench.publish-url is not configured; set it with: fusion config set bench.publish-url <url>"
+            );
+        }
+        let client = crate::service::get_client();
+        let resp = client
+            .post(&url)
+            .json(&artifact)
+            .timeout(std::time::Duration::from_secs(30))
+            .send()
+            .await?;
+        if !resp.status().is_success() {
+            anyhow::bail!("publish failed: HTTP {} from {}", resp.status(), url);
+        }
+        let body = resp.text().await.unwrap_or_default();
+        if !json_mode {
+            println!(
+                "  {} published to {} — {}",
+                "🌐".cyan(),
+                url.cyan(),
+                body.dimmed()
+            );
+        }
+    }
+    Ok(())
 }
 
 async fn bench_speed(model: &str, tokens: u32, runs: u32) -> Result<()> {
@@ -597,4 +860,67 @@ Based on the benchmark results, adjust your configuration:
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_suite_validates_and_defaults() {
+        assert_eq!(normalize_suite("quick").unwrap(), "quick");
+        assert_eq!(normalize_suite("FULL").unwrap(), "full");
+        assert_eq!(normalize_suite("quant-matrix").unwrap(), "quant-matrix");
+        // 空 → 读 config 默认 (默认 quick)。
+        assert_eq!(normalize_suite("").unwrap(), "quick");
+        assert!(normalize_suite("bogus").is_err());
+    }
+
+    #[test]
+    fn median_picks_middle_or_mean() {
+        assert_eq!(median_f64(vec![1.0]), 1.0);
+        assert_eq!(median_f64(vec![3.0, 1.0, 2.0]), 2.0);
+        assert_eq!(median_f64(vec![4.0, 1.0, 2.0, 3.0]), 2.5);
+        assert_eq!(median_f64(vec![]), 0.0);
+    }
+
+    #[test]
+    fn fingerprint_is_anonymized() {
+        let fp = collect_fingerprint();
+        let json = serde_json::to_string(&fp).unwrap();
+        // publish 边界: 不含 hostname/用户名/家目录路径。
+        assert!(!json.contains("Users/"));
+        assert!(!json.contains("/home/"));
+        assert!(!json.contains("hostname"));
+        assert!(matches!(fp.power.as_str(), "ac" | "battery" | "unknown"));
+    }
+
+    #[test]
+    fn artifact_schema_roundtrip() {
+        let a = SuiteArtifact {
+            schema_version: SUITE_SCHEMA_VERSION,
+            suite: "quick".into(),
+            model: "m".into(),
+            fingerprint: SuiteFingerprint {
+                chip: "Apple M4 Max".into(),
+                total_ram_gb: Some(128),
+                os: "macOS 15.6".into(),
+                power: "ac".into(),
+            },
+            rounds: vec![SuiteRound {
+                run: 1,
+                prompt_tokens: 10,
+                completion_tokens: 256,
+                elapsed_secs: 3.0,
+                tokens_per_sec: 85.3,
+            }],
+            median_tokens_per_sec: 85.3,
+            created_at: "2026-12-08T00:00:00Z".into(),
+        };
+        let s = serde_json::to_string(&a).unwrap();
+        let b: SuiteArtifact = serde_json::from_str(&s).unwrap();
+        assert_eq!(b.schema_version, 1);
+        assert_eq!(b.rounds.len(), 1);
+        assert_eq!(b.fingerprint.chip, "Apple M4 Max");
+    }
 }

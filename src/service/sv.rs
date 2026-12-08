@@ -12,6 +12,8 @@ const DEFAULT_SOCK: &str = "/tmp/fusion-sv.sock";
 const ENV_SOCK: &str = "FUSION_SV_SOCKET";
 const ENV_TOKEN: &str = "FUSION_SV_TOKEN";
 const TIMEOUT_SECS: u64 = 5;
+// up/down: daemon 串行启动全部受管服务 (health 轮询 each), 120s 覆盖冷启动。
+const UP_DOWN_TIMEOUT_SECS: u64 = 120;
 
 // daemon-down 与 rpc-error 必须可区分: cmd 层据此映射 exit code
 // (daemon-down → exit 3, rpc-error → exit 1, 匹配 fusion-sv CLI 约定)。
@@ -79,14 +81,29 @@ fn with_token(params: serde_json::Value) -> serde_json::Value {
 }
 
 fn call(method: &str, params: serde_json::Value) -> Result<serde_json::Value, SvError> {
+    // up/down 让 daemon 逐个拉起/停止全部受管服务, 耗时可达数十秒 — 5s 必超
+    // (macOS read 超时表现为 EAGAIN os error 35)。其余方法保持快超时。
+    let secs = if matches!(method, "up" | "down") {
+        UP_DOWN_TIMEOUT_SECS
+    } else {
+        TIMEOUT_SECS
+    };
+    call_with_timeout(method, params, Duration::from_secs(secs))
+}
+
+fn call_with_timeout(
+    method: &str,
+    params: serde_json::Value,
+    timeout: Duration,
+) -> Result<serde_json::Value, SvError> {
     let path = sock_path();
     info!(sock = %path.display(), method = method, "fusion-sv UDS call");
     let mut stream = UnixStream::connect(&path).map_err(|e| SvError::DaemonDown(e.to_string()))?;
     stream
-        .set_read_timeout(Some(Duration::from_secs(TIMEOUT_SECS)))
+        .set_read_timeout(Some(timeout))
         .map_err(|e| SvError::Other(e.to_string()))?;
     stream
-        .set_write_timeout(Some(Duration::from_secs(TIMEOUT_SECS)))
+        .set_write_timeout(Some(timeout))
         .map_err(|e| SvError::Other(e.to_string()))?;
 
     let req = Request {

@@ -17,9 +17,27 @@ pub struct DoctorArgs {
     /// prod profile 预检: 缺失必需 key 时非零退出
     #[arg(long, default_value_t = false)]
     pub prod: bool,
+
+    /// v0.5.0: 交互确认后写入硬件快照 + 按 tier 推荐的 [mlx].memory-limit-gb
+    #[arg(long, default_value_t = false)]
+    pub fix: bool,
+
+    /// v0.5.0: 只跑硬件基线并以 JSON 输出 (CI/App 快速路径, 不做服务探测)
+    #[arg(long, default_value_t = false)]
+    pub json: bool,
 }
 
 pub async fn run(args: DoctorArgs) -> Result<()> {
+    // v0.5.0: --json 快速路径 — 仅硬件基线, 零服务探测, 供 CI/App 结构化消费。
+    if args.json {
+        let report = hardware_report();
+        crate::utils::output::print_json(&report)?;
+        if args.fix {
+            apply_fix(&report)?;
+        }
+        return Ok(());
+    }
+
     println!();
     println!("{}", "🔍 Fusion Environment Doctor".bold());
     println!(
@@ -90,6 +108,32 @@ pub async fn run(args: DoctorArgs) -> Result<()> {
             println!("    breaks on eject or reboot (app-shim fallback). Standalone install:");
             println!("    {}", "curl -fsSL https://raw.githubusercontent.com/dahai80/fusion-cli/main/install.sh | bash".cyan());
         }
+    }
+    println!();
+
+    // 1c. 硬件基线 (v0.5.0 plan P1): 全部 WARN 级, 不进 hard_failures
+    // (防死机判断靠内存压力/磁盘/端口占用, 端口已在 check-ports 覆盖)。
+    // 不进 hard_failures (防死机判断靠内存压力/磁盘/端口占用, 端口已在 check-ports 覆盖)。
+    let hw = hardware_report();
+    println!("{}", "🖥️  Hardware Baseline (Apple Silicon)".bold());
+    for c in &hw.checks {
+        let mark = match c.kind {
+            crate::utils::hwprobe::ProbeKind::Ok => "✅".green(),
+            crate::utils::hwprobe::ProbeKind::Warn => "⚠️".yellow(),
+            crate::utils::hwprobe::ProbeKind::Fail => "❌".red(),
+            crate::utils::hwprobe::ProbeKind::Unsupported => "⬜".dimmed(),
+        };
+        println!("  {} {}: {}", mark, c.name.cyan(), c.detail);
+    }
+    println!(
+        "  {} recommendation: tier={} → inference limit {} GB, trainer lease {} GB",
+        "💡".cyan(),
+        hw.tier.label().cyan(),
+        hw.recommended_limit_gb.to_string().cyan(),
+        (hw.recommended_limit_gb / 2).to_string().cyan()
+    );
+    if args.fix {
+        apply_fix(&hw)?;
     }
     println!();
 
@@ -658,6 +702,199 @@ pub async fn run(args: DoctorArgs) -> Result<()> {
     }
 }
 
+// v0.5.0 plan P1: 硬件基线报告 (serde 可序列化, --json 模式直接输出)。
+#[derive(Debug, serde::Serialize)]
+pub struct HardwareReport {
+    pub checks: Vec<crate::utils::hwprobe::Check>,
+    pub total_ram_gb: Option<u64>,
+    pub tier: crate::utils::hwprobe::Tier,
+    pub recommended_limit_gb: u64,
+}
+
+// 收集硬件基线。macOS 专项探测在非 mac 平台降级 Unsupported (CI ubuntu)。
+// 纯 I/O 无参数; 判定逻辑拆在 check_* 纯函数上以便 fixture 测试。
+pub fn hardware_report() -> HardwareReport {
+    use crate::utils::hwprobe as hw;
+    use crate::utils::hwprobe::ProbeKind::{Ok as KOk, Unsupported as KUns, Warn as KWarn};
+    let mut checks = vec![hw::probe_chip()];
+    let ram = hw::probe_total_ram_gb();
+    if let Some(gb) = ram {
+        checks.push(hw::Check::new("memory", KOk, format!("{} GB total", gb)));
+        if let Some(mb) = hw::probe_wired_limit_mb() {
+            let kind = hw::check_wired_limit(mb, gb);
+            let detail = if mb == 0 {
+                "system default (~75%)".to_string()
+            } else {
+                format!("{} MB explicit", mb)
+            };
+            checks.push(hw::Check::new("wired limit", kind, detail));
+        }
+    } else {
+        checks.push(hw::Check::new("memory", KUns, "unavailable"));
+    }
+    if let Some(pct) = hw::probe_free_memory_pct() {
+        let kind = if pct < 30 { KWarn } else { KOk };
+        checks.push(hw::Check::new(
+            "memory pressure",
+            kind,
+            format!("free+purgeable {}% (warn < 30%)", pct),
+        ));
+    }
+    let fusion_dir = dirs::home_dir().unwrap_or_default().join(".fusion");
+    match hw::probe_disk_free_gb(&fusion_dir) {
+        Some(gb) => {
+            let kind = if gb < 30 { KWarn } else { KOk };
+            checks.push(hw::Check::new(
+                "disk",
+                kind,
+                format!(
+                    "{} GB free on {} volume (warn < 30 GB)",
+                    gb,
+                    fusion_dir.display()
+                ),
+            ));
+        }
+        None => checks.push(hw::Check::new("disk", KUns, "could not measure")),
+    }
+    match hw::probe_power() {
+        Some(p) => {
+            let kind = if p.on_battery { KWarn } else { KOk };
+            checks.push(hw::Check::new(
+                "power",
+                kind,
+                if p.on_battery {
+                    "battery — trainer idle-flywheel paused; benchmarks may read low"
+                } else {
+                    "AC connected (trainer idle-flywheel eligible)"
+                },
+            ));
+        }
+        None => checks.push(hw::Check::new("power", KUns, "unavailable")),
+    }
+    match hw::probe_thermal_throttled() {
+        Some(true) => checks.push(hw::Check::new(
+            "thermal",
+            KWarn,
+            "throttling detected — sustained-load benchmarks may read low",
+        )),
+        Some(false) => checks.push(hw::Check::new("thermal", KOk, "no throttling")),
+        None => checks.push(hw::Check::new("thermal", KUns, "unavailable")),
+    }
+    let tier = ram
+        .map(hw::recommend_tier)
+        .unwrap_or(crate::utils::hwprobe::Tier::Safe);
+    let recommended_limit_gb = ram
+        .map(|gb| hw::recommended_memory_limit_gb(gb, tier))
+        .unwrap_or(8);
+    HardwareReport {
+        checks,
+        total_ram_gb: ram,
+        tier,
+        recommended_limit_gb,
+    }
+}
+
+// --fix: 探测快照写入 [hardware]; [mlx].memory-limit-gb 仅在未设置时按推荐填充。
+// 用户已设值不覆盖 (除非超安全上限 → 打印提示让用户手改, CLI 不代做裁剪)。
+// 写盘前备份 config.toml (audit 0901 教训: 升级不丢用户配置)。
+fn apply_fix(report: &HardwareReport) -> Result<()> {
+    let mut config = crate::config::load_config();
+    let changes = fix_changes(&config, report);
+    if changes.is_empty() {
+        println!("  {} hardware config already up to date.", "✅".green());
+        return Ok(());
+    }
+    println!("  {} will write:", "✏️".cyan());
+    for c in &changes {
+        println!("    {}", c);
+    }
+    let confirm = dialoguer::Confirm::new()
+        .with_prompt("Apply hardware baseline to config.toml?")
+        .default(false)
+        .interact()?;
+    if !confirm {
+        println!("  {} Cancelled.", "ℹ️".blue());
+        return Ok(());
+    }
+    backup_config_file()?;
+    config.hardware.chip = chip_brand();
+    config.hardware.total_ram_gb = report.total_ram_gb;
+    config.hardware.recommended_tier = report.tier.label().to_string();
+    config.hardware.snapshot_at = chrono::Utc::now().to_rfc3339();
+    if config.mlx.memory_limit_gb.is_none() {
+        config.mlx.memory_limit_gb = Some(report.recommended_limit_gb as u32);
+    }
+    crate::config::save_config(&config)?;
+    tracing::info!(changes = ?changes, "doctor --fix applied hardware baseline");
+    println!("  {} saved (backup written).", "✅".green());
+    Ok(())
+}
+
+// --fix 纯判定 (无 I/O): 计算将要写入的变更列表。用户已设 memory-limit-gb
+// 且未超安全预算时不动 (CLI 不代做裁剪); 超限项不进 changes (apply_fix 打印提示)。
+fn fix_changes(config: &crate::config::FusionConfig, report: &HardwareReport) -> Vec<String> {
+    let mut changes: Vec<String> = Vec::new();
+    let brand = chip_brand();
+    if config.hardware.chip != brand {
+        changes.push(format!("hardware.chip = {:?}", brand));
+    }
+    if config.hardware.total_ram_gb != report.total_ram_gb {
+        changes.push(format!("hardware.total-ram-gb = {:?}", report.total_ram_gb));
+    }
+    if config.hardware.recommended_tier != report.tier.label() {
+        changes.push(format!(
+            "hardware.recommended-tier = {:?}",
+            report.tier.label()
+        ));
+    }
+    match config.mlx.memory_limit_gb {
+        None => changes.push(format!(
+            "mlx.memory-limit-gb = {}",
+            report.recommended_limit_gb
+        )),
+        Some(user_gb) if user_gb as u64 > report.recommended_limit_gb * 100 / 85 => {
+            changes.push(format!(
+                "mlx.memory-limit-gb = {} GB EXCEEDS safe budget {} GB (manual review)",
+                user_gb, report.recommended_limit_gb
+            ));
+        }
+        Some(_) => {}
+    }
+    changes
+}
+
+// 当前芯片品牌快照 (与 hardware_report 的 chip check 同源)。
+fn chip_brand() -> String {
+    let check = crate::utils::hwprobe::probe_chip();
+    if check.kind == crate::utils::hwprobe::ProbeKind::Ok {
+        // detail: "<brand> (N cores)" — 取 core 数前的品牌段。
+        check
+            .detail
+            .rsplit_once(" (")
+            .map(|(brand, _)| brand.to_string())
+            .unwrap_or(check.detail)
+    } else {
+        String::new()
+    }
+}
+
+// 写盘前备份: config.toml → config.toml.bak.<unix-ts> (与 load_config 损坏备份同名规则)。
+fn backup_config_file() -> Result<()> {
+    let path = crate::config::get_config_path();
+    if !path.exists() {
+        return Ok(());
+    }
+    let content = std::fs::read_to_string(&path)?;
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let bak = path.with_extension(format!("toml.bak.{}", ts));
+    std::fs::write(&bak, content)?;
+    println!("  {} backup: {}", "💾".cyan(), bak.display());
+    Ok(())
+}
+
 // workspace 根解析: --root > FUSION_WORKSPACE_ROOT > ~/fusion。
 fn workspace_root(flag: &Option<String>) -> PathBuf {
     if let Some(r) = flag {
@@ -853,8 +1090,59 @@ mod tests {
         let a = DoctorArgs {
             root: None,
             prod: false,
+            fix: false,
+            json: false,
         };
         assert!(!a.prod);
+        assert!(!a.fix);
+        assert!(!a.json);
         assert!(a.root.is_none());
+    }
+
+    // v0.5.0 P1: hardware_report 在任意平台都能产出 (非 mac 项降级 Unsupported, 不 panic)。
+    #[test]
+    fn test_hardware_report_produces_checks() {
+        let r = hardware_report();
+        assert!(!r.checks.is_empty());
+        assert!(r.recommended_limit_gb >= 4);
+        // chip 项必须存在且 kind 为 Ok/Unsupported 二选一。
+        let chip = &r.checks[0];
+        assert_eq!(chip.name, "chip");
+        assert!(matches!(
+            chip.kind,
+            crate::utils::hwprobe::ProbeKind::Ok | crate::utils::hwprobe::ProbeKind::Unsupported
+        ));
+    }
+
+    // --fix 纯判定: 未设 memory-limit → 进 changes; 已设且未超限 → 不动;
+    // 超限 → 标记人工复核。
+    #[test]
+    fn test_fix_changes_decision_matrix() {
+        use crate::utils::hwprobe::Tier;
+        let report = HardwareReport {
+            checks: Vec::new(),
+            total_ram_gb: Some(128),
+            tier: Tier::Aggressive,
+            recommended_limit_gb: 89,
+        };
+        // 默认配置: memory-limit 未设 → 推荐值进 changes。
+        // (chip/ram/tier 断言平台相关: ubuntu CI 上探测降级 Unsupported,
+        // 空品牌 == 默认空快照 → 无 changes。只断言确定性键。)
+        let cfg = crate::config::FusionConfig::default();
+        let changes = fix_changes(&cfg, &report);
+        assert!(
+            changes
+                .iter()
+                .any(|c| c.starts_with("mlx.memory-limit-gb = 89"))
+        );
+        // 已对齐 + 用户已设 72 GB (< 89*100/85=104): 只剩 memory-limit 之外无变化。
+        let mut cfg2 = crate::config::FusionConfig::default();
+        cfg2.mlx.memory_limit_gb = Some(72);
+        let changes2 = fix_changes(&cfg2, &report);
+        assert!(!changes2.iter().any(|c| c.contains("EXCEEDS")));
+        // 用户超限: 110 GB > 104 → 标记人工复核。
+        cfg2.mlx.memory_limit_gb = Some(110);
+        let changes3 = fix_changes(&cfg2, &report);
+        assert!(changes3.iter().any(|c| c.contains("EXCEEDS")));
     }
 }

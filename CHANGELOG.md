@@ -7,8 +7,8 @@ doc_type: changelog
 title: { zh: "更新日志", en: "Changelog" }
 audience: engineer
 status: draft
-version: 0.4.9
-updated: 2026-11-26
+version: 0.5.0
+updated: 2026-12-08
 owner: "@dahai"
 source_of_truth:
   - CHANGELOG.md
@@ -26,6 +26,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.4.8] - 2026-11-16
 ### Changed
 - CI retrofit per the fusion#2 checklist (closes #36): `concurrency` groups with `cancel-in-progress` on `ci.yml` + `docs.yml` (superseded runs on the same ref cancel instead of piling up), and the cargo-deny binary is now cached in the deny job (source install dominated that job). Assessed and skipped: test sharding (~40s suite) and a nightly tiered gate (~5-6 parallel job-minutes total, no slow tail).
+
+## [0.5.0] - 2026-12-08
+### Added
+- Hardware probe module `utils/hwprobe.rs` (plan: `~/fusion/architecture/fusion-cli-up-doctor-bench-plan-1208.md`): Apple Silicon checks (chip, total RAM, wired limit, memory pressure, disk free, power, thermal, port holder with PID) as pure fixture-tested parsers + thin runners; non-macOS degrades to Unsupported. Tier recommendation (safe/balanced/aggressive by RAM) drives the inference memory budget
+- Config schema 0.5.0: new `[hardware]` (doctor --fix snapshot) and `[trainer]` (daemon_enabled, max_lease_gb, require_ac_power, flywheel_dir) sections; `[mlx].memory-limit-gb` and `[bench].default-suite`/`publish-url` extensions. Lossless migration from 0.4.2 via serde defaults — no keys dropped, no silent resets
+- `fusion doctor` Hardware Baseline section (WARN-only, never blocks) + `--fix` (interactive confirm, writes hardware snapshot and fills `mlx.memory-limit-gb` only when unset; backs up config.toml first) + `--json` fast path (hardware-only structured report, zero service probes)
+- `fusion up` / `fusion down`: user-facing facade over fusion-supervisor UDS (plan decision D1 — supervisor remains the sole orchestrator). Pre-flight (config validity, port holders, memory budget warning, <200ms), daemon-alive ping with bounded retry, ordered bring-up via supervisor, status panel (entrypoint/direct/memory budget/tier), `-d` daemon mode; foreground mode waits on Ctrl-C then tears down. `--slim`/`--with-trainer` fail visibly pending fusion-supervisor#195 (per-service start)
+- `fusion bench suite <model> [--suite quick|full|quant-matrix] [--publish]`: warmup ×1 (unscored) + measured ×3 with median reporting, anonymized hardware fingerprint (no hostname/username/paths), JSON artifact at `~/.fusion/bench/<ts>.json` (schema v1), `--publish` opt-in POST to `bench.publish-url` (clear error when unset). `quant-matrix` fails visibly pending the quant-listing/ppl contract (fusion-mlx#1914)
+
+### Fixed
+- `service/sv.rs`: `up`/`down` UDS read timeout 5s → 120s — the daemon serially starts all managed services and cold starts exceeded 5s, surfacing as `os error 35` (EAGAIN); confirmed live on a real stack, `fusion net up` was affected too
+
+### Tests
+- 21 new tests (probe parsers, tier/limit math, port holder, preflight matrix, memory budget, fix-changes decision matrix, suite normalization/median/fingerprint anonymization/artifact schema) — 183 total
 
 ## [0.4.9] - 2026-11-26
 ### Added
