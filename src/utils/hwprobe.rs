@@ -126,8 +126,8 @@ pub fn parse_free_memory_pct(output: &str) -> Option<u8> {
 pub fn parse_df_avail_gb(output: &str) -> Option<u64> {
     output
         .lines()
-        .filter(|l| !l.starts_with("Filesystem"))
-        .next_back()
+        .rev()
+        .find(|l| !l.starts_with("Filesystem"))
         .and_then(|line| {
             line.split_whitespace()
                 .nth(3) // avail column, KB blocks
