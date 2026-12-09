@@ -7,7 +7,7 @@ doc_type: changelog
 title: { zh: "更新日志", en: "Changelog" }
 audience: engineer
 status: draft
-version: 0.5.1
+version: 0.5.2
 updated: 2026-12-08
 owner: "@dahai"
 source_of_truth:
@@ -22,6 +22,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+
+## [0.5.2] - 2026-12-09
 ### Added
 - `fusion doctor --fix --yes`: skip the interactive confirm for non-TTY/automation runs (config backup still written first; discovered live when `--fix` failed with "not a terminal" over SSH)
 
