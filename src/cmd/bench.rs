@@ -43,6 +43,21 @@ pub enum BenchCommands {
         #[arg(long, default_value_t = 4096)]
         context_length: u32,
     },
+    /// Concurrency load test (#51): N concurrent clients, P50/P95/P99 latency + KV cache hit ratio; JSON output consumable by fusion-eval bench_gate
+    Load {
+        model: String,
+        #[arg(long, default_value_t = 4)]
+        concurrency: usize,
+        #[arg(long, default_value_t = 16)]
+        requests: usize,
+        #[arg(
+            long,
+            default_value = "Summarize the key ideas of on-device inference in three sentences."
+        )]
+        prompt: String,
+        #[arg(long, default_value_t = 128)]
+        max_tokens: u32,
+    },
 }
 
 pub async fn handle_bench(action: BenchCommands) -> Result<()> {
@@ -66,6 +81,13 @@ pub async fn handle_bench(action: BenchCommands) -> Result<()> {
             publish,
             context_length,
         } => bench_suite(&model, &suite, publish, context_length).await,
+        BenchCommands::Load {
+            model,
+            concurrency,
+            requests,
+            prompt,
+            max_tokens,
+        } => bench_load(&model, concurrency, requests, &prompt, max_tokens).await,
     }
 }
 
@@ -102,6 +124,187 @@ fn median_f64(mut values: Vec<f64>) -> f64 {
     } else {
         values[mid]
     }
+}
+
+// Nearest-rank percentile on a sorted-ascending slice. p in [0,100].
+fn percentile(sorted: &[u64], p: usize) -> u64 {
+    if sorted.is_empty() {
+        return 0;
+    }
+    let idx = ((p * sorted.len()) as f64 / 100.0).ceil() as usize;
+    sorted[idx.clamp(1, sorted.len()) - 1]
+}
+
+// ── #51 bench load: concurrency load generator ──
+// N concurrent workers, M requests total; reports P50/P95/P99 latency and KV
+// cache-hit ratio. JSON artifact matches the fusion-eval bench_gate contract
+// (completion_tokens_per_sec / cache_hit_ratio / p95_latency_ms /
+// failed_requests are the gate's consumed keys).
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct LoadReport {
+    pub schema_version: u32,
+    pub model: String,
+    pub concurrency: usize,
+    pub total_requests: usize,
+    pub successful_requests: usize,
+    pub failed_requests: usize,
+    pub total_duration_ms: u64,
+    pub requests_per_sec: f64,
+    pub completion_tokens_per_sec: f64,
+    pub p50_latency_ms: u64,
+    pub p95_latency_ms: u64,
+    pub p99_latency_ms: u64,
+    pub total_prompt_tokens: u64,
+    pub total_cached_tokens: u64,
+    pub total_completion_tokens: u64,
+    pub cache_hit_ratio: f64,
+    pub created_at: String,
+}
+
+async fn bench_load(
+    model: &str,
+    concurrency: usize,
+    requests: usize,
+    prompt: &str,
+    max_tokens: u32,
+) -> Result<()> {
+    if concurrency == 0 || requests == 0 {
+        anyhow::bail!("concurrency and requests must be >= 1");
+    }
+    let alive = crate::service::mlx::health_check().await?;
+    if !alive {
+        anyhow::bail!("fusion-mlx is not running — start it with: fusion up");
+    }
+    let json_mode = crate::utils::output::is_json_mode();
+    if !json_mode {
+        println!();
+        println!("{}", "⚡ Concurrency Load Test".bold());
+        println!(
+            "  model: {} · workers: {} · requests: {} · max_tokens: {}",
+            model.cyan(),
+            concurrency.to_string().cyan(),
+            requests.to_string().cyan(),
+            max_tokens.to_string().cyan()
+        );
+        println!();
+    }
+
+    let started = std::time::Instant::now();
+    let mut handles = Vec::with_capacity(concurrency);
+    let per_worker = requests / concurrency;
+    let remainder = requests % concurrency;
+    for w in 0..concurrency {
+        let count = per_worker + if w < remainder { 1 } else { 0 };
+        let prompt = prompt.to_string();
+        let model = model.to_string();
+        handles.push(tokio::spawn(async move {
+            let mut metrics = Vec::with_capacity(count);
+            for _ in 0..count {
+                let t0 = std::time::Instant::now();
+                let r = crate::service::mlx::load_completion(&model, &prompt, max_tokens).await;
+                metrics.push((t0.elapsed().as_millis() as u64, r));
+            }
+            metrics
+        }));
+    }
+    let mut latencies: Vec<u64> = Vec::new();
+    let (mut ok, mut fail) = (0usize, 0usize);
+    let (mut pt, mut ct, mut cached) = (0u64, 0u64, 0u64);
+    for h in handles {
+        for (latency_ms, r) in h.await.unwrap_or_default() {
+            match r {
+                Ok(u) => {
+                    ok += 1;
+                    latencies.push(latency_ms);
+                    pt += u.prompt_tokens;
+                    ct += u.completion_tokens;
+                    cached += u.cached_tokens;
+                }
+                Err(e) => {
+                    fail += 1;
+                    info!(error = %e, "load request failed");
+                }
+            }
+        }
+    }
+    let total_ms = started.elapsed().as_millis() as u64;
+    latencies.sort_unstable();
+    let report = LoadReport {
+        schema_version: SUITE_SCHEMA_VERSION,
+        model: model.to_string(),
+        concurrency,
+        total_requests: ok + fail,
+        successful_requests: ok,
+        failed_requests: fail,
+        total_duration_ms: total_ms,
+        requests_per_sec: if total_ms > 0 {
+            ok as f64 / (total_ms as f64 / 1000.0)
+        } else {
+            0.0
+        },
+        completion_tokens_per_sec: if total_ms > 0 {
+            ct as f64 / (total_ms as f64 / 1000.0)
+        } else {
+            0.0
+        },
+        p50_latency_ms: percentile(&latencies, 50),
+        p95_latency_ms: percentile(&latencies, 95),
+        p99_latency_ms: percentile(&latencies, 99),
+        total_prompt_tokens: pt,
+        total_cached_tokens: cached,
+        total_completion_tokens: ct,
+        cache_hit_ratio: if pt > 0 {
+            (cached as f64 / pt as f64).clamp(0.0, 1.0)
+        } else {
+            0.0
+        },
+        created_at: chrono::Utc::now().to_rfc3339(),
+    };
+
+    let dir = dirs::home_dir().unwrap_or_default().join(".fusion/bench");
+    std::fs::create_dir_all(&dir)?;
+    let ts = chrono::Utc::now().format("%Y%m%dT%H%M%SZ");
+    let path = dir.join(format!("load-{}.json", ts));
+    std::fs::write(&path, serde_json::to_string_pretty(&report)?)?;
+    info!(path = %path.display(), "load report written");
+
+    if json_mode {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        println!(
+            "  {} {}/{} succeeded in {:.1}s · {:.1} req/s · {:.1} tok/s (completion)",
+            "✅".green(),
+            report.successful_requests.to_string().cyan(),
+            report.total_requests,
+            report.total_duration_ms as f64 / 1000.0,
+            report.requests_per_sec,
+            report.completion_tokens_per_sec
+        );
+        println!(
+            "  {} latency P50 {}ms · P95 {}ms · P99 {}ms",
+            "⏱️".cyan(),
+            report.p50_latency_ms.to_string().cyan(),
+            report.p95_latency_ms.to_string().cyan(),
+            report.p99_latency_ms.to_string().cyan()
+        );
+        println!(
+            "  {} KV cache hit {:.1}% ({} / {} prompt tokens)",
+            "📦".cyan(),
+            report.cache_hit_ratio * 100.0,
+            report.total_cached_tokens.to_string().cyan(),
+            report.total_prompt_tokens
+        );
+        println!("  {} saved: {}", "💾".cyan(), path.display());
+        if report.failed_requests > 0 {
+            println!(
+                "  {} {} failed requests — bench_gate will hard-fail on these",
+                "❌".red(),
+                report.failed_requests
+            );
+        }
+    }
+    Ok(())
 }
 
 // 匿名化指纹: 只含硬件/OS/电源, 不含 hostname/用户名/路径 (publish 边界)。
@@ -1107,5 +1310,51 @@ mod tests {
         let mut no_ram = artifact.clone();
         no_ram.fingerprint.total_ram_gb = None;
         assert!(build_publish_payload(&no_ram, 4096).is_err());
+    }
+
+    #[test]
+    fn percentile_nearest_rank() {
+        assert_eq!(percentile(&[], 50), 0);
+        let v = vec![10u64, 20, 30, 40];
+        assert_eq!(percentile(&v, 50), 20);
+        assert_eq!(percentile(&v, 95), 40);
+        assert_eq!(percentile(&v, 99), 40);
+        assert_eq!(percentile(&v, 0), 10);
+    }
+
+    #[test]
+    fn load_report_roundtrip_has_bench_gate_keys() {
+        let report = LoadReport {
+            schema_version: SUITE_SCHEMA_VERSION,
+            model: "m".into(),
+            concurrency: 4,
+            total_requests: 16,
+            successful_requests: 16,
+            failed_requests: 0,
+            total_duration_ms: 1000,
+            requests_per_sec: 16.0,
+            completion_tokens_per_sec: 128.0,
+            p50_latency_ms: 10,
+            p95_latency_ms: 20,
+            p99_latency_ms: 30,
+            total_prompt_tokens: 100,
+            total_cached_tokens: 80,
+            total_completion_tokens: 128,
+            cache_hit_ratio: 0.8,
+            created_at: "2026-12-14T00:00:00Z".into(),
+        };
+        let v: serde_json::Value = serde_json::to_value(&report).unwrap();
+        // fusion-eval bench_gate contract keys must survive serialization.
+        for key in [
+            "completion_tokens_per_sec",
+            "cache_hit_ratio",
+            "p95_latency_ms",
+            "failed_requests",
+        ] {
+            assert!(v.get(key).is_some(), "missing bench_gate key {}", key);
+        }
+        let back: LoadReport = serde_json::from_value(v).unwrap();
+        assert_eq!(back.model, "m");
+        assert_eq!(back.cache_hit_ratio, 0.8);
     }
 }

@@ -58,6 +58,36 @@ impl Tier {
     }
 }
 
+// Unified-memory watermark tiers (factory-archi contract): yellow when free
+// memory drops below 20% (no NEW lease grants), red below 12% (revoke running
+// leases). Deterministic, no I/O — thresholds fixed by the factory contract.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Watermark {
+    Green,
+    Yellow,
+    Red,
+}
+
+impl Watermark {
+    pub fn label(self) -> &'static str {
+        match self {
+            Watermark::Green => "green",
+            Watermark::Yellow => "yellow",
+            Watermark::Red => "red",
+        }
+    }
+}
+
+pub fn watermark_tier(free_pct: u8) -> Watermark {
+    if free_pct < 12 {
+        Watermark::Red
+    } else if free_pct < 20 {
+        Watermark::Yellow
+    } else {
+        Watermark::Green
+    }
+}
+
 // Recommend a tier from total RAM. <32GB: safe (leave headroom for macOS +
 // display); 32-63: balanced; >=64: aggressive. Deterministic, no I/O.
 pub fn recommend_tier(total_ram_gb: u64) -> Tier {
@@ -336,6 +366,15 @@ pub fn check_port_holder(port: u16) -> Check {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn watermark_tier_boundaries() {
+        assert_eq!(watermark_tier(11), Watermark::Red);
+        assert_eq!(watermark_tier(12), Watermark::Yellow);
+        assert_eq!(watermark_tier(19), Watermark::Yellow);
+        assert_eq!(watermark_tier(20), Watermark::Green);
+        assert_eq!(Watermark::Red.label(), "red");
+    }
 
     #[test]
     fn brand_and_u32_parse() {
