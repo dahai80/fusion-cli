@@ -23,7 +23,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ```bash
 cargo build --release          # Binary: target/release/fusion
 cargo run -- <subcommand>      # Run in dev mode
-cargo test                     # 183 tests + 3 ignored, all in #[cfg(test)] blocks (no tests/ dir)
+cargo test                     # 190 tests + 3 ignored, all in #[cfg(test)] blocks (no tests/ dir)
                                # Regenerate the count above: cargo test 2>&1 | grep "test result"
 cargo check --all-targets      # Type-check incl. tests/benches
 cargo fmt --all -- --check     # Format check (CI enforces)
@@ -62,11 +62,11 @@ Non-streaming chat (`chat_completion`) transparently aggregates SSE if the gatew
 
 ### Subcommand Groups
 
-Standalone: `version`, `doctor` (one-shot health check: workspace check-ports/check-env aggregation, gateway+client-key probe, port-registry drift, profile precheck; `--root`, `--prod`; exits non-zero on hard failures), `init`, `completions`, `dashboard` (TUI)
+Standalone: `version`, `doctor` (one-shot health check: workspace check-ports/check-env aggregation, gateway+client-key probe, port-registry drift, profile precheck, factory probes — memory watermark tier (green ≥20%/yellow <20%/red <12% free, red = hard failure) + supervisor `lease.state` reachability; `--root`, `--prod`, `--fix`, `--yes`, `--json`; exits non-zero on hard failures), `init`, `completions`, `dashboard` (TUI), `justfile-sync` (syncs the workspace justfile shipped at repo root out to the workspace root; `--check` exits 1 on drift)
 Management: `config`, `audit` (compliance read-only trail), `metrics` (observability snapshot), `log`
 Model + inference: `model` (list/pull/info/delete/clean/convert/quant), `chat`/`run`/`code`/`embed` (SSE streaming via eventsource-stream)
 Knowledge: `kb` (CRUD + ingest/query), `rag` (start/stop/status/search/list)
-Bench: `bench` (speed/mem/ctx/auto via MLX API), `eval` (fusion-bench HTTP service :11467)
+Bench: `bench` (speed/mem/ctx/auto via MLX API; `bench load <model>` concurrency load generator → JSON artifact with bench_gate keys `completion_tokens_per_sec`/`cache_hit_ratio`/`p50/p95/p99_latency_ms`/`failed_requests`, deliberately bypasses the backpressure gate), `eval` (fusion-bench HTTP service :11467)
 Ecosystem: `service`, `doc`, `desk`, `guard` (fusion-guard UDS JSON-RPC, read-only), `net` (fusion-supervisor UDS: up/down/status/restart/ping), `memory` (fusion-memory fm-server :11435), `install`/`list` (catalog module install: gateway /v1/catalog with bundled-snapshot fallback, git clone with https-to-ssh fallback, `--with-deps` language bootstrap)
 `agent` — AI agent with read-only tool calling (prompt, model, permission tier sandbox/ask/auto)
 `install.sh` (repo root) — standalone installer: release tarball from GitHub Releases to a durable path (`~/.fusion/bin` default); `fusion version`/`doctor` self-check flags ephemeral installs (DMG/app-bundle/temp paths) via `utils/install.rs` InstallKind classifier

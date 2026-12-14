@@ -1,3 +1,4 @@
+use crate::service::sv::{self as sv_svc, SvError};
 use crate::service::{desk, get_client, kb, mlx, modelhub, rag};
 use anyhow::{Result, anyhow};
 use clap::Args as ClapArgs;
@@ -138,6 +139,64 @@ pub async fn run(args: DoctorArgs) -> Result<()> {
     );
     if args.fix {
         apply_fix(&hw, args.yes)?;
+    }
+    println!();
+
+    // 1d. Factory probes (#51): unified-memory watermark tier + lease-authority
+    // reachability. Watermark red counts as a hard failure (factory contract:
+    // below 12% free the lease authority must be revoking — running doctor
+    // under red water means the host is already unsafe for new work).
+    // The hard-failure list is declared further down (checker section), so the
+    // red-watermark signal is carried in a flag and merged there.
+    println!("{}", "🏭 Factory Probes".bold());
+    let mut watermark_red = false;
+    match crate::utils::hwprobe::probe_free_memory_pct() {
+        Some(free_pct) => {
+            let wm = crate::utils::hwprobe::watermark_tier(free_pct);
+            let (mark, is_hard) = match wm {
+                crate::utils::hwprobe::Watermark::Green => ("✅".green(), false),
+                crate::utils::hwprobe::Watermark::Yellow => ("⚠️".yellow(), false),
+                crate::utils::hwprobe::Watermark::Red => ("❌".red(), true),
+            };
+            println!(
+                "  {} memory watermark: {} ({}% free; yellow <20%, red <12%)",
+                mark,
+                wm.label().cyan(),
+                free_pct.to_string().cyan()
+            );
+            if is_hard {
+                watermark_red = true;
+            }
+        }
+        None => {
+            println!(
+                "  {} memory watermark: unavailable on this platform",
+                "⬜".dimmed()
+            );
+        }
+    }
+    match sv_svc::lease_probe() {
+        Ok(_) => {
+            println!(
+                "  {} lease authority: reachable (supervisor lease RPC live)",
+                "✅".green()
+            );
+        }
+        Err(SvError::DaemonDown(_)) => {
+            println!(
+                "  {} lease authority: supervisor daemon not running — skipped",
+                "⬜".dimmed()
+            );
+        }
+        Err(SvError::Rpc { message, .. }) if message.contains("method not found") => {
+            println!(
+                "  {} lease authority: not implemented upstream yet (factory lease contract pending in fusion-supervisor)",
+                "⬜".dimmed()
+            );
+        }
+        Err(e) => {
+            println!("  {} lease authority: probe failed — {}", "⚠️".yellow(), e);
+        }
     }
     println!();
 
@@ -332,6 +391,9 @@ pub async fn run(args: DoctorArgs) -> Result<()> {
         PathBuf::from("python3")
     };
     let mut hard_failures: Vec<String> = Vec::new();
+    if watermark_red {
+        hard_failures.push("factory: memory watermark red (<12% free)".into());
+    }
 
     // 双 checker 全仓扫描实测 4-7 分钟 (business/ 目录增长), 并发执行压缩 wall time。
     println!(
@@ -902,7 +964,7 @@ fn backup_config_file() -> Result<()> {
 }
 
 // workspace 根解析: --root > FUSION_WORKSPACE_ROOT > ~/fusion。
-fn workspace_root(flag: &Option<String>) -> PathBuf {
+pub fn workspace_root(flag: &Option<String>) -> PathBuf {
     if let Some(r) = flag {
         return PathBuf::from(r);
     }

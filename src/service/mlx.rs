@@ -134,6 +134,56 @@ pub async fn list_models() -> Result<Vec<ModelInfo>> {
     Ok(models)
 }
 
+// Load-generation usage counters (#51 bench load): OpenAI usage block with
+// prompt_tokens_details.cached_tokens (KV cache reuse measurement).
+#[derive(Debug, Default, Deserialize, Serialize)]
+pub struct LoadUsage {
+    #[serde(default)]
+    pub prompt_tokens: u64,
+    #[serde(default)]
+    pub completion_tokens: u64,
+    #[serde(default)]
+    pub cached_tokens: u64,
+}
+
+// Single raw completion for the concurrency load generator. Deliberately NOT
+// gated through backpressure: the load tool's job is to stress the backend,
+// fail-fast admission would silently cap it and skew latency percentiles.
+pub async fn load_completion(model: &str, prompt: &str, max_tokens: u32) -> Result<LoadUsage> {
+    let urls = service_urls();
+    let url = format!("{}/chat/completions", urls.mlx_api());
+    let body = serde_json::json!({
+        "model": model,
+        "messages": [{ "role": "user", "content": prompt }],
+        "max_tokens": max_tokens,
+        "stream": false,
+    });
+    let client = get_client();
+    let resp = apply_auth(client.post(&url), &urls)
+        .json(&body)
+        .timeout(Duration::from_secs(120))
+        .send()
+        .await?;
+    let status = resp.status();
+    if !status.is_success() {
+        let text = resp.text().await.unwrap_or_default();
+        anyhow::bail!(
+            "load request failed ({}): {}",
+            status,
+            text.chars().take(200).collect::<String>()
+        );
+    }
+    let v: serde_json::Value = resp.json().await?;
+    let usage = &v["usage"];
+    Ok(LoadUsage {
+        prompt_tokens: usage["prompt_tokens"].as_u64().unwrap_or(0),
+        completion_tokens: usage["completion_tokens"].as_u64().unwrap_or(0),
+        cached_tokens: usage["prompt_tokens_details"]["cached_tokens"]
+            .as_u64()
+            .unwrap_or(0),
+    })
+}
+
 pub async fn chat_completion(request: &InferenceRequest) -> Result<InferenceResponse> {
     // #52 backpressure: 限流 + 熔断门, fail-fast 避免后端宕机时每命令等满 120s。
     crate::utils::backpressure::mlx_admit().map_err(|e| anyhow::anyhow!(e.to_string()))?;

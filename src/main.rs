@@ -57,6 +57,11 @@ enum Commands {
         #[command(flatten)]
         args: cmd::doctor::DoctorArgs,
     },
+    /// 同步 workspace justfile (#51: 根目录非 git 仓, 由本仓托管)
+    JustfileSync {
+        #[command(flatten)]
+        args: cmd::justfile::JustfileSyncArgs,
+    },
     /// 一键拉起全栈 (预检 + supervisor 编排, v0.5.0)
     Up {
         #[command(flatten)]
@@ -300,6 +305,7 @@ fn audit_label(cmd: &Option<Commands>) -> String {
         None => "help".to_string(),
         Some(Commands::Version) => "version".to_string(),
         Some(Commands::Doctor { .. }) => "doctor".to_string(),
+        Some(Commands::JustfileSync { .. }) => "justfile-sync".to_string(),
         Some(Commands::Up { .. }) => "up".to_string(),
         Some(Commands::Down) => "down".to_string(),
         Some(Commands::Init) => "init".to_string(),
@@ -343,6 +349,9 @@ async fn dispatch(cli: Cli) -> anyhow::Result<()> {
         }
         Some(Commands::Doctor { args }) => {
             cmd::doctor::run(args).await?;
+        }
+        Some(Commands::JustfileSync { args }) => {
+            cmd::justfile::run(args)?;
         }
         Some(Commands::Init) => {
             cmd::init::run_init().await?;

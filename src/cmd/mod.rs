@@ -10,6 +10,7 @@ pub mod doctor;
 pub mod guard;
 pub mod init;
 pub mod install;
+pub mod justfile;
 pub mod kb;
 pub mod log;
 pub mod memory;

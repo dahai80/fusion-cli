@@ -169,6 +169,12 @@ pub fn restart(service: &str) -> Result<serde_json::Value, SvError> {
     call("restart", serde_json::json!({ "service": service }))
 }
 
+// Factory lease-authority probe (#51): calls the supervisor lease RPC surface.
+// Absent upstream → Rpc error "method not found"; callers classify.
+pub fn lease_probe() -> Result<serde_json::Value, SvError> {
+    call("lease.state", serde_json::Value::Null)
+}
+
 // 给 cmd 层判断 daemon-down (exit 3) vs 其他错误 (exit 1)。
 pub fn is_daemon_down(e: &SvError) -> bool {
     matches!(e, SvError::DaemonDown(_))
