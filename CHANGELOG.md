@@ -7,7 +7,7 @@ doc_type: changelog
 title: { zh: "更新日志", en: "Changelog" }
 audience: engineer
 status: draft
-version: 0.5.2
+version: 0.5.3
 updated: 2026-12-14
 owner: "@dahai"
 source_of_truth:
@@ -21,7 +21,7 @@ All notable changes to **fusion-cli** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.5.3] - 2026-12-14
 ### Added
 - Factory probes in `fusion doctor` (issue #51): memory watermark tier report (green ≥20% / yellow <20% / red <12% free, per the factory-archi.md unified-memory contract; red counts as a hard failure with non-zero exit) and a lease-authority probe against the supervisor `lease.state` RPC — honestly classifies daemon-down / method-not-found (upstream contract pending in fusion-supervisor) / probe failure
 - `fusion bench load <model>`: concurrency load generator (N concurrent clients, sequential requests per worker) producing a JSON artifact with bench_gate-consumable keys (`completion_tokens_per_sec`, `cache_hit_ratio`, `p50/p95/p99_latency_ms`, `failed_requests`); load calls deliberately bypass the backpressure gate so admission control does not skew percentiles
