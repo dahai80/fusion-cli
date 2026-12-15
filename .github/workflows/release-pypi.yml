@@ -40,7 +40,7 @@ jobs:
         with:
           target: ${{ matrix.target }}
           args: --release --out dist --find-interpreter
-          manylinux: auto
+          manylinux: 2_28
           sccache: 'true'
           # The manylinux docker image ships no OpenSSL headers; reqwest's
           # native-tls resolves to openssl-sys on Linux and needs them.
