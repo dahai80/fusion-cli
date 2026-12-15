@@ -9,7 +9,6 @@ class FusionCliDahai < Formula
   license "Apache-2.0"
   # Binary-only distribution: bottles are disabled on purpose; the formula
   # installs the prebuilt release tarball (same artifact as install.sh).
-  bottle :unneeded
 
   on_macos do
     if Hardware::CPU.arm?
