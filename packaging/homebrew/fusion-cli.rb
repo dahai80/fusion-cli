@@ -25,10 +25,12 @@ class FusionCliDahai < Formula
   end
 
   def install
+    # Release tarballs ship the bare binary named after the artifact
+    # (e.g. fusion-darwin-arm64), not a directory.
     if OS.mac?
-      bin.install "fusion-darwin-arm64/fusion"
+      bin.install "fusion-darwin-arm64" => "fusion"
     else
-      bin.install "fusion-linux-x86_64/fusion"
+      bin.install "fusion-linux-x86_64" => "fusion"
     end
   end
 
