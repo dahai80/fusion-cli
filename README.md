@@ -75,6 +75,20 @@ Standalone install from GitHub Releases (recommended — durable binary under
 curl -fsSL https://raw.githubusercontent.com/dahai80/fusion-cli/main/install.sh | bash
 ```
 
+Install via pip (platform wheels built with maturin — same `fusion` binary,
+PyPI project name is `fusion-cli-dahai`):
+
+```bash
+pip install fusion-cli-dahai
+```
+
+Install via Homebrew (tap formula is pushed to `dahai80/homebrew-tap` on every
+stable release):
+
+```bash
+brew install dahai80/tap/fusion-cli-dahai
+```
+
 `fusion version` / `fusion doctor` report when the running binary comes from
 an ephemeral path (mounted DMG / app bundle / temp dir) with the fix hint.
 The desktop app's CLI shim is a fallback only.
