@@ -35,9 +35,6 @@ jobs:
             target: x86_64-unknown-linux-gnu
     steps:
       - uses: actions/checkout@v4
-      - name: Install Linux build deps
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y pkg-config libssl-dev
       - name: Build wheels
         uses: PyO3/maturin-action@v1
         with:
@@ -45,6 +42,17 @@ jobs:
           args: --release --out dist --find-interpreter
           manylinux: auto
           sccache: 'true'
+          # The manylinux docker image ships no OpenSSL headers; reqwest's
+          # native-tls resolves to openssl-sys on Linux and needs them.
+          # Manylinux 2014 (CentOS 7) uses yum, 2_28+ uses dnf.
+          before-script-linux: |
+            if command -v dnf >/dev/null; then
+              dnf install -y openssl-devel pkgconf-pkg-config perl
+            elif command -v apt-get >/dev/null; then
+              apt-get update && apt-get install -y pkg-config libssl-dev perl
+            else
+              yum install -y openssl-devel pkgconfig perl-IPC-Cmd
+            fi
       - uses: actions/upload-artifact@v4
         with:
           name: wheel-${{ matrix.target }}
