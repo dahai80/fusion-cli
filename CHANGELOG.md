@@ -21,6 +21,11 @@ All notable changes to **fusion-cli** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+### Added
+- PyPI distribution via maturin (`pip install fusion-cli-dahai`): `pyproject.toml` with bin bindings packages the `fusion` binary as platform wheels (version sourced dynamically from Cargo.toml); `release-pypi.yml` builds darwin-arm64 + linux-x86_64 wheels + sdist and publishes through PyPI Trusted Publishing on stable releases (`fusion-cli` and `fusion` are taken on PyPI, hence the `fusion-cli-dahai` distribution name)
+- Homebrew distribution (`brew install dahai80/tap/fusion-cli-dahai`): binary-only formula template `packaging/homebrew/fusion-cli.rb` + `release-homebrew.yml` which computes release-tarball sha256s, renders the formula, and pushes it to the `dahai80/homebrew-tap` tap on stable releases
+
 ## [0.5.3] - 2026-12-14
 ### Added
 - Factory probes in `fusion doctor` (issue #51): memory watermark tier report (green ≥20% / yellow <20% / red <12% free, per the factory-archi.md unified-memory contract; red counts as a hard failure with non-zero exit) and a lease-authority probe against the supervisor `lease.state` RPC — honestly classifies daemon-down / method-not-found (upstream contract pending in fusion-supervisor) / probe failure

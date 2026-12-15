@@ -1,0 +1,38 @@
+[build-system]
+requires = ["maturin>=1.7,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "fusion-cli-dahai"
+description = "Fusion-CLI — One CLI, Control All Fusion-MLX Local AI Ecosystem."
+readme = "README.md"
+license = { file = "LICENSE" }
+authors = [{ name = "Fusion-MLX Team" }]
+# Version is sourced from Cargo.toml by maturin (single source of truth).
+dynamic = ["version"]
+requires-python = ">=3.9"
+classifiers = [
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: Apache Software License",
+    "Operating System :: MacOS :: MacOS X",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Rust",
+    "Topic :: Software Development :: Build Tools",
+]
+keywords = ["mlx", "apple-silicon", "llm", "cli", "inference"]
+
+[project.urls]
+Homepage = "https://github.com/dahai80/fusion-cli"
+Repository = "https://github.com/dahai80/fusion-cli"
+Changelog = "https://github.com/dahai80/fusion-cli/blob/main/CHANGELOG.md"
+Issues = "https://github.com/dahai80/fusion-cli/issues"
+
+[tool.maturin]
+# Package the Rust binary as a wheel executable; the `fusion` command keeps
+# its name regardless of the PyPI distribution name (fusion-cli-dahai).
+bindings = "bin"
+compatibility = "linux"
+strip = true
+sdist-include = ["Cargo.lock", "justfile"]

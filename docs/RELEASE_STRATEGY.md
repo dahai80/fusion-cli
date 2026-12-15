@@ -295,3 +295,43 @@ On each release (canary/beta/stable):
 2. Stable release workflow + tap bump.
 3. Beta channel (can be added later; canary→stable also works for a small
    project). Beta is optional polish, canary is the required safety net.
+
+## 8. Extra Distribution Channels (PyPI + Homebrew)
+
+### 8.1 PyPI (`fusion-cli-dahai`)
+
+- Backend: maturin with `bindings = "bin"` (`pyproject.toml`) — packages the
+  Rust binary as a platform wheel; the command stays `fusion`, the PyPI
+  project name is `fusion-cli-dahai` (`fusion-cli` and `fusion` are taken on PyPI).
+  Wheel version is dynamic, sourced from `Cargo.toml` (single version source).
+- Workflow: `release-pypi.yml` — trigger on stable Release published (beta
+  skipped) or `workflow_dispatch` (build-only smoke without publishing).
+  Matrix: `macos-14` (aarch64-apple-darwin) + `ubuntu-22.04`
+  (x86_64-unknown-linux-gnu, manylinux auto); sdist built separately.
+- Auth: **PyPI Trusted Publishing** (OIDC, `id-token: write`, environment
+  `pypi`). One-time user-side setup on pypi.org:
+  1. Register the project name `fusion-cli-dahai` (create a placeholder project).
+  2. Project settings → Publishing → add Trusted Publisher:
+     owner `dahai80`, repo `fusion-cli`, workflow `release-pypi.yml`,
+     environment `pypi`.
+- Install: `pip install fusion-cli-dahai`.
+
+### 8.2 Homebrew (`dahai80/tap/fusion-cli-dahai`)
+
+- Formula template: `packaging/homebrew/fusion-cli.rb` (binary-only,
+  `bottle :unneeded`, installs the same release tarballs as install.sh).
+- Workflow: `release-homebrew.yml` — on stable Release it downloads both
+  tarballs, computes sha256, renders the formula, and pushes
+  `Formula/fusion-cli-dahai.rb` to `dahai80/homebrew-tap`.
+- One-time user-side setup:
+  1. Create the `dahai80/homebrew-tap` repo with `Formula/` directory.
+  2. Fine-grained PAT with Contents:write on that repo only → store as the
+     `TAP_TOKEN` secret in `dahai80/fusion-cli` (GITHUB_TOKEN cannot push
+     cross-repo).
+- Install: `brew install dahai80/tap/fusion-cli-dahai`.
+
+### 8.3 Version-coupling rule
+
+`Cargo.toml` version remains the single source of truth: the wheel version is
+pulled from it by maturin; the Homebrew workflow derives the formula version
+from the tag. Tag, Cargo.toml, and release must always agree (§7.5).
