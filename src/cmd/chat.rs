@@ -10,7 +10,7 @@ use crate::service::{ServiceUrls, mlx};
 #[derive(Args, Clone)]
 pub struct InferenceArgs {
     #[arg(short, long)]
-    pub model: String,
+    pub model: Option<String>,
 
     /// Maximum tokens to generate (generation length cap). --ctx is a legacy alias.
     #[arg(long, default_value_t = 2048)]
@@ -49,6 +49,18 @@ impl InferenceArgs {
     pub fn effective_max_tokens(&self) -> u32 {
         // --ctx is a legacy alias for --max-tokens; if both given, --ctx wins (back-compat).
         self.ctx.unwrap_or(self.max_tokens)
+    }
+
+    /// Resolve the model: explicit user-specified model wins; otherwise query
+    /// the Hub catalog for the entry marked `default: true`. Falls back to
+    /// empty string (backend decides) if the Hub is unreachable.
+    pub async fn resolve_model(&self) -> String {
+        if let Some(ref m) = self.model {
+            return m.clone();
+        }
+        crate::service::modelhub::catalog_default_model()
+            .await
+            .unwrap_or_default()
     }
 }
 
@@ -98,7 +110,7 @@ pub struct EmbedArgs {
 }
 
 pub async fn handle_chat(args: ChatArgs) -> Result<()> {
-    let model = &args.inference.model;
+    let model = args.inference.resolve_model().await;
     let urls = ServiceUrls::from_config();
 
     // 交互式 REPL 无法产出结构化 JSON 流，json 模式直接拒绝，避免 banner 污染。
@@ -240,11 +252,12 @@ async fn stream_chat(request: &mlx::InferenceRequest) -> Result<String> {
 }
 
 pub async fn handle_run(args: RunArgs) -> Result<()> {
-    let result = call_fusion_mlx(&args.inference.model, &args.prompt, &args.inference).await?;
+    let model = args.inference.resolve_model().await;
+    let result = call_fusion_mlx(&model, &args.prompt, &args.inference).await?;
 
     if crate::utils::output::is_json_mode() {
         let payload = serde_json::json!({
-            "model": args.inference.model,
+            "model": model,
             "prompt": args.prompt,
             "response": result,
         });
@@ -255,11 +268,7 @@ pub async fn handle_run(args: RunArgs) -> Result<()> {
     if args.inference.quiet {
         println!("{}", result);
     } else {
-        println!(
-            "{} Running inference with {}...",
-            "⚡".bold(),
-            args.inference.model.cyan()
-        );
+        println!("{} Running inference with {}...", "⚡".bold(), model.cyan());
         println!("  Prompt: {}", args.prompt.dimmed());
         println!();
         println!("{}", result);
@@ -280,16 +289,13 @@ pub async fn handle_code(args: CodeArgs) -> Result<()> {
         anyhow::bail!("Either --prompt or --file is required for code command");
     };
 
+    let model = args.inference.resolve_model().await;
     if args.inference.quiet {
-        let result = call_fusion_mlx(&args.inference.model, &prompt, &args.inference).await?;
+        let result = call_fusion_mlx(&model, &prompt, &args.inference).await?;
         println!("{}", result);
     } else {
-        println!(
-            "{} Code analysis with {}...",
-            "💻".bold(),
-            args.inference.model.cyan()
-        );
-        let result = call_fusion_mlx(&args.inference.model, &prompt, &args.inference).await?;
+        println!("{} Code analysis with {}...", "💻".bold(), model.cyan());
+        let result = call_fusion_mlx(&model, &prompt, &args.inference).await?;
         println!();
         println!("{}", result);
     }

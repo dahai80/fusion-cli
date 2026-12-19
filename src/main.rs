@@ -433,10 +433,15 @@ async fn dispatch(cli: Cli) -> anyhow::Result<()> {
             model,
             permission,
         }) => {
-            let model_name = model.unwrap_or_else(|| {
-                let config = config::load_config();
-                config.model.default_path.clone()
-            });
+            let model_name = match model {
+                Some(m) => m,
+                None => service::modelhub::catalog_default_model()
+                    .await
+                    .unwrap_or_else(|| {
+                        let config = config::load_config();
+                        config.model.default_path.clone()
+                    }),
+            };
             agent::run_agent(&model_name, &prompt, &permission).await?;
         }
         Some(Commands::Dashboard) => {
