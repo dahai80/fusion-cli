@@ -7,8 +7,8 @@ doc_type: changelog
 title: { zh: "更新日志", en: "Changelog" }
 audience: engineer
 status: draft
-version: 0.5.3
-updated: 2026-12-14
+version: 0.5.4
+updated: 2026-12-19
 owner: "@dahai"
 source_of_truth:
   - CHANGELOG.md
@@ -22,6 +22,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+
+## [0.5.4] - 2026-12-19
 ### Added
 - Hub catalog default model resolution (issue #60, fusion-models-hub#113): when no model is explicitly specified (`-m`/`--model`), inference commands (`chat`/`run`/`code`/`agent`) now query `{modelhub.base_url}/api/v1/catalog` and select the entry marked `default: true`; explicit user-specified model remains authoritative; falls back to previous behavior (empty string / config default) when the Hub is unreachable
 - PyPI distribution via maturin (`pip install fusion-cli-dahai`): `pyproject.toml` with bin bindings packages the `fusion` binary as platform wheels (version sourced dynamically from Cargo.toml); `release-pypi.yml` builds darwin-arm64 + linux-x86_64 wheels + sdist and publishes through PyPI Trusted Publishing on stable releases (`fusion-cli` and `fusion` are taken on PyPI, hence the `fusion-cli-dahai` distribution name)
