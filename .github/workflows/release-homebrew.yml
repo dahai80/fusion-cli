@@ -25,7 +25,7 @@ jobs:
       - name: Compute artifact checksums
         id: sha
         run: |
-          TAG="${{ github.event.release.tag_name || 'v0.5.3' }}"
+          TAG="${{ github.event.release.tag_name || github.ref_name }}"
           BASE="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}"
           curl -fsSL --retry 3 -o arm64.tar.gz "${BASE}/fusion-darwin-arm64.tar.gz"
           curl -fsSL --retry 3 -o linux.tar.gz "${BASE}/fusion-linux-x86_64.tar.gz"
