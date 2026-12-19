@@ -86,3 +86,46 @@ pub async fn health_check() -> Result<bool> {
         Err(_) => Ok(false),
     }
 }
+
+/// Query the Hub catalog for the entry marked `default: true`.
+/// Returns `None` if the Hub is unreachable, the catalog is empty, or no
+/// entry carries the default flag. Used by inference commands when no
+/// model is explicitly specified (issue #60, fusion-models-hub#113).
+pub async fn catalog_default_model() -> Option<String> {
+    let client = get_client();
+    let url = format!("{}/api/v1/catalog", base_url());
+    let resp = client
+        .get(&url)
+        .timeout(Duration::from_secs(3))
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let entries: serde_json::Value = resp.json().await.ok()?;
+    let arr = entries.as_array()?;
+    for entry in arr {
+        if entry.get("default").and_then(|v| v.as_bool()) == Some(true)
+            && let Some(name) = entry.get("name").and_then(|v| v.as_str())
+        {
+            info!(model = name, "Using Hub catalog default model");
+            return Some(name.to_string());
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn catalog_default_model_returns_none_when_unreachable() {
+        // No Hub running on localhost:11444 in test environment.
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let result = rt.block_on(catalog_default_model());
+        // Must not panic; returns None when Hub is unreachable.
+        assert!(result.is_none());
+    }
+}
