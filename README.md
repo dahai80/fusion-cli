@@ -97,6 +97,9 @@ Build from source:
 
 ```bash
 # Clone
+
+Part of the **Fusion** ecosystem: local-first AI infrastructure for Apple Silicon. ⚡ Fusion-CLI — One CLI, Control All Fusion-MLX Local AI Ecosystem. Rust single binary for macOS Apple Silicon. Explore the full stack on the [dahai80 GitHub profile](https://github.com/dahai80).
+<!-- readme-search-keywords -->
 git clone https://github.com/dahai80/fusion-cli.git
 cd fusion-cli
 
