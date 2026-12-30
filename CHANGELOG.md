@@ -7,8 +7,8 @@ doc_type: changelog
 title: { zh: "更新日志", en: "Changelog" }
 audience: engineer
 status: draft
-version: 0.5.4
-updated: 2026-12-19
+version: 0.5.5
+updated: 2026-12-30
 owner: "@dahai"
 source_of_truth:
   - CHANGELOG.md
@@ -22,8 +22,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+
+## [0.5.5] - 2026-12-30
 ### Added
 - `fusion probe serve` / `fusion probe run` (issue #66 / GAP-001): remote probe execution over HTTP so thin clients without an `ssh` binary (HarmonyOS) can run/collect probes — a fixed set of `tailscale` (P2P vs DERP relay state), `load` (loadavg + memory snapshot, local or remote via ssh from the server host) and `doctor` (server-local `fusion doctor --json`) probes, returned as structured JSON from `POST /api/v1/probe/<name>`. Bearer auth against `probe.api-key` (auto-generated into `~/.fusion/config.toml` on first serve), loopback bind by default (`--bind 0.0.0.0` to expose to the LAN), no arbitrary command execution. Probe client uses a no-proxy HTTP client (system proxies answer loopback with empty 502s). Port 11494 registered in `architecture/port-registry.yaml`
+
+### Fixed
+- CI: pin `Test` and the release-build matrix's darwin job to `macos-15` — the `macos-latest` label queue preempted/cancelled long jobs repeatedly (3 consecutive Test cancellations on PR #67)
+- `deny.toml`: ignore RUSTSEC-2026-0733 (eventsource-stream panics on a UTF-8 BOM-prefixed stream; no patched release yet, `patched = []`; upstream issue jpopesculian/eventsource-stream#15). Crash-only, not memory unsafety; remove the ignore when a patched 0.2.x publishes
 
 ## [0.5.4] - 2026-12-19
 ### Added
