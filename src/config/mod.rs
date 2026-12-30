@@ -60,6 +60,8 @@ pub struct FusionConfig {
     #[serde(default)]
     pub trainer: TrainerConfig,
     #[serde(default)]
+    pub probe: ProbeConfig,
+    #[serde(default)]
     pub log: LogConfig,
     // #52 限流熔断: Option → 老配置无此段时 None (用代码默认), 有段时覆盖默认。
     #[serde(default)]
@@ -251,6 +253,30 @@ impl Default for TrainerConfig {
     }
 }
 
+// issue #66 (GAP-001): probe HTTP server config. The server exposes a fixed
+// probe set (tailscale/load/doctor) as structured JSON for thin clients
+// (HarmonyOS ships no ssh binary). api_key auto-generates on first serve.
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct ProbeConfig {
+    #[serde(default = "default_probe_port")]
+    pub port: u16,
+    #[serde(default)]
+    pub api_key: String,
+}
+
+fn default_probe_port() -> u16 {
+    11494
+}
+
+impl Default for ProbeConfig {
+    fn default() -> Self {
+        Self {
+            port: default_probe_port(),
+            api_key: String::new(),
+        }
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct ModelhubConfig {
     #[serde(default = "default_modelhub_url")]
@@ -435,6 +461,7 @@ impl Default for FusionConfig {
             auth: AuthConfig::default(),
             hardware: HardwareConfig::default(),
             trainer: TrainerConfig::default(),
+            probe: ProbeConfig::default(),
             log: LogConfig::default(),
             backpressure: None,
         }

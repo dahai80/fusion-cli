@@ -53,7 +53,9 @@ jobs:
 
   test:
     name: Test
-    runs-on: macos-latest
+    # macos-latest currently resolves to a runner label whose queue preempts
+    # long test jobs (3 consecutive cancellations on PR #67); pin to macos-15.
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -87,7 +89,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-latest
+          # pinned: macos-latest queue preempts long build jobs (see Test job note)
+          - os: macos-15
             artifact: fusion-darwin-arm64
           - os: ubuntu-latest
             artifact: fusion-linux-x86_64
