@@ -89,7 +89,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-latest
+          # pinned: macos-latest queue preempts long build jobs (see Test job note)
+          - os: macos-15
             artifact: fusion-darwin-arm64
           - os: ubuntu-latest
             artifact: fusion-linux-x86_64
