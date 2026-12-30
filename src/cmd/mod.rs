@@ -17,6 +17,7 @@ pub mod memory;
 pub mod metrics;
 pub mod model;
 pub mod net;
+pub mod probe;
 pub mod rag;
 pub mod service;
 pub mod up;

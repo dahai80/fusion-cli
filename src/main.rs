@@ -91,6 +91,11 @@ enum Commands {
         #[command(subcommand)]
         action: cmd::metrics::MetricsCommands,
     },
+    /// Remote probe execution over HTTP (issue #66 / GAP-001)
+    Probe {
+        #[command(subcommand)]
+        action: cmd::probe::ProbeCommands,
+    },
     /// 日志管理
     Log {
         #[command(subcommand)]
@@ -313,6 +318,7 @@ fn audit_label(cmd: &Option<Commands>) -> String {
         Some(Commands::Config { .. }) => "config".to_string(),
         Some(Commands::Audit { .. }) => "audit".to_string(),
         Some(Commands::Metrics { .. }) => "metrics".to_string(),
+        Some(Commands::Probe { .. }) => "probe".to_string(),
         Some(Commands::Log { .. }) => "log".to_string(),
         Some(Commands::Model { .. }) => "model".to_string(),
         Some(Commands::Chat { .. }) => "chat".to_string(),
@@ -367,6 +373,9 @@ async fn dispatch(cli: Cli) -> anyhow::Result<()> {
         }
         Some(Commands::Metrics { action }) => {
             cmd::metrics::handle_metrics(action).await?;
+        }
+        Some(Commands::Probe { action }) => {
+            cmd::probe::handle_probe(action).await?;
         }
         Some(Commands::Log { action }) => {
             cmd::log::handle_log(action).await?;

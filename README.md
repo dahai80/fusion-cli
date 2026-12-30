@@ -329,6 +329,17 @@ HTTP client to fusion-memory `fm-server` (port 11435, Bearer auth). Public endpo
 | `delete <id>` | Delete a memory (confirm enforced) |
 | `audit` | Show memory audit log |
 
+### Probe Server (`fusion probe`)
+
+Remote probe execution over HTTP (issue #66 / GAP-001): lets thin clients without an `ssh` binary (e.g. HarmonyOS) run/collect probes as structured JSON. A fixed probe set only — no arbitrary command execution. Bearer auth via `probe.api-key` (auto-generated into `~/.fusion/config.toml` on first serve); binds loopback by default (`--bind 0.0.0.0` exposes to the LAN). Port 11494.
+
+| Command | Description |
+|---------|-------------|
+| `serve [--port] [--bind]` | Start the probe HTTP server (`POST /api/v1/probe/<name>`) |
+| `run --name <probe> [--host] [--user] [--server]` | Run one probe against the server and print the JSON response |
+
+Probes: `tailscale` (P2P vs DERP relay state), `load` (loadavg + memory, local or remote via ssh from the server host), `doctor` (server-local `fusion doctor --json`).
+
 ### Eval Service (`fusion eval`)
 
 HTTP client to fusion-bench service (port 11467, `/api/v1/*`). Distinct from `fusion bench speed/mem/ctx/auto` (local MLX self-benchmark): `fusion eval` queries the bench server for tasks, suites, results, baselines, and quality gates.
